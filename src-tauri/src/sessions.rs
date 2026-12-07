@@ -71,6 +71,17 @@ pub struct Pending {
     pub request_id: String,
     pub tool: String,
     pub summary: String,
+    /// The first question's options (empty: the dock can't answer it, only tell).
+    pub options: Vec<String>,
+    /// Every question of an AskUserQuestion call, asked one after another.
+    pub questions: Vec<Question>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    pub question: String,
+    pub header: String,
     pub options: Vec<String>,
 }
 

@@ -10,6 +10,15 @@ export interface Pending {
   requestId: string;
   tool: string;
   summary: string;
+  /** The first question's options; empty when it's answered in the app. */
+  options: string[];
+  /** Every question of an AskUserQuestion call (older backends: absent). */
+  questions?: Question[];
+}
+
+export interface Question {
+  question: string;
+  header: string;
   options: string[];
 }
 

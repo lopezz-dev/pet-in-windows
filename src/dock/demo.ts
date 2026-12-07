@@ -34,6 +34,10 @@ const QUESTION: Pending = {
   tool: "AskUserQuestion",
   summary: "¿Guardo el token en una cookie httpOnly o en el almacenamiento de sesión?",
   options: ["Cookie httpOnly", "Sesión"],
+  questions: [
+    { question: "¿Guardo el token en una cookie httpOnly o en el almacenamiento de sesión?", header: "Token", options: ["Cookie httpOnly", "Sesión"] },
+    { question: "¿Cuánto dura la sesión?", header: "Duración", options: ["1 hora", "1 día", "1 semana"] },
+  ],
 };
 
 export function demoAgents(): Agent[] {

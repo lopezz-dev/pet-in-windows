@@ -10,7 +10,7 @@
 //! Privacy: prompts and replies are only kept in memory (clipped, like the
 //! scanner does) and are never logged.
 
-use crate::sessions::{clip, describe, project_name, source_of_entrypoint, Agent, Pending};
+use crate::sessions::{clip, describe, project_name, source_of_entrypoint, Agent, Pending, Question};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
@@ -145,31 +145,72 @@ pub fn parse(raw: &Value, source: &'static str) -> Option<Event> {
 }
 
 impl Event {
-    /// An AskUserQuestion call with exactly one question: the dock can answer it.
-    pub fn single_question(&self) -> Option<(String, Vec<String>)> {
-        if self.kind != Kind::ToolStart || self.tool != "AskUserQuestion" {
+    fn asks(&self) -> bool {
+        self.tool == "AskUserQuestion"
+    }
+
+    /// An AskUserQuestion call the dock can answer: one or more questions, each
+    /// with options to pick one from. Multiple choice stays in the app.
+    pub fn questions(&self) -> Option<Vec<Question>> {
+        if self.kind != Kind::ToolStart || !self.asks() {
             return None;
         }
         let qs = self.tool_input.get("questions")?.as_array()?;
-        if qs.len() != 1 {
+        if qs.is_empty() {
             return None;
         }
-        let q = &qs[0];
-        if q.get("multiSelect").and_then(Value::as_bool) == Some(true) {
-            return None;
-        }
-        let text = q.get("question")?.as_str()?.to_string();
-        let options = q
-            .get("options")?
-            .as_array()?
-            .iter()
-            .filter_map(|o| o.get("label").and_then(Value::as_str).map(str::to_string))
-            .collect::<Vec<_>>();
-        if options.is_empty() {
-            return None;
-        }
-        Some((text, options))
+        qs.iter()
+            .map(|q| {
+                if q.get("multiSelect").and_then(Value::as_bool) == Some(true) {
+                    return None;
+                }
+                let options = labels(q);
+                if options.is_empty() {
+                    return None;
+                }
+                Some(Question {
+                    question: q.get("question")?.as_str()?.to_string(),
+                    header: q.get("header").and_then(Value::as_str).unwrap_or("").to_string(),
+                    options,
+                })
+            })
+            .collect()
     }
+
+    /// Whether the dock can answer this event: a permission prompt, or questions.
+    /// AskUserQuestion also comes as a permission prompt when the hook let it
+    /// through (multiple choice…); "Permitir" there would answer nothing, so
+    /// the app keeps that one.
+    pub fn dock_can_answer(&self) -> bool {
+        match self.kind {
+            Kind::Permission => !self.asks(),
+            _ => self.questions().is_some(),
+        }
+    }
+}
+
+fn labels(q: &Value) -> Vec<String> {
+    q.get("options")
+        .and_then(Value::as_array)
+        .map(|os| os.iter().filter_map(|o| o.get("label").and_then(Value::as_str).map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+/// The questions as the dock shows them, answerable or not.
+fn questions_of(input: &Value) -> Vec<Question> {
+    input
+        .get("questions")
+        .and_then(Value::as_array)
+        .map(|qs| {
+            qs.iter()
+                .map(|q| Question {
+                    question: q.get("question").and_then(Value::as_str).unwrap_or("").to_string(),
+                    header: q.get("header").and_then(Value::as_str).unwrap_or("").to_string(),
+                    options: labels(q),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// What the permission prompt is about, in one line.
@@ -279,6 +320,29 @@ impl Hub {
             }
             Kind::SubagentStart | Kind::Other => {}
         }
+        // A question the dock can't answer (multiple choice…) is still worth a
+        // notice: say what it asks, and that it's answered in the app.
+        if matches!(ev.kind, Kind::ToolStart | Kind::Permission) && ev.asks() {
+            let qs = questions_of(&ev.tool_input);
+            let already = s.pending.as_ref().is_some_and(|r| r.info.kind == "question" && r.waiter.is_none());
+            if !qs.is_empty() && !already {
+                s.state = "attention";
+                s.pending = Some(Request {
+                    info: Pending {
+                        kind: "question",
+                        request_id: crate::hook_ipc::random_hex(8),
+                        tool: ev.tool.clone(),
+                        summary: clip(&qs[0].question, 200),
+                        options: Vec::new(),
+                        questions: qs,
+                    },
+                    created_ms: now,
+                    input: ev.tool_input.clone(),
+                    suggestions: Value::Null,
+                    waiter: None,
+                });
+            }
+        }
         if s.state.is_empty() {
             s.state = "idle";
         }
@@ -287,13 +351,17 @@ impl Hub {
     /// Records a permission request or a single question and returns its id.
     /// `waiter` receives the answer (or `None` if it's settled elsewhere).
     pub fn open_request(&mut self, ev: &Event, now: u64, waiter: Sender<Reply>) -> Option<String> {
-        let (kind, summary, options) = match (ev.kind, ev.single_question()) {
+        if !ev.dock_can_answer() {
+            return None;
+        }
+        let (kind, summary, options, questions) = match (ev.kind, ev.questions()) {
             (Kind::Permission, _) => (
                 "permission",
                 permission_summary(&ev.tool, &ev.tool_input),
                 vec!["allow".to_string(), "always".to_string(), "deny".to_string()],
+                Vec::new(),
             ),
-            (_, Some((q, opts))) => ("question", clip(&q, 200), opts),
+            (_, Some(qs)) => ("question", clip(&qs[0].question, 200), qs[0].options.clone(), qs),
             _ => return None,
         };
         self.apply(ev, now);
@@ -306,7 +374,7 @@ impl Hub {
         let request_id = crate::hook_ipc::random_hex(8);
         s.state = "attention";
         s.pending = Some(Request {
-            info: Pending { kind, request_id: request_id.clone(), tool: ev.tool.clone(), summary, options },
+            info: Pending { kind, request_id: request_id.clone(), tool: ev.tool.clone(), summary, options, questions },
             created_ms: now,
             input: ev.tool_input.clone(),
             suggestions: ev.suggestions.clone(),
@@ -318,7 +386,12 @@ impl Hub {
     /// The relay stopped waiting: forget the request (Claude Code asks itself).
     pub fn cancel_request(&mut self, request_id: &str) {
         for s in self.sessions.values_mut() {
-            if s.pending.as_ref().is_some_and(|r| r.info.request_id == request_id) {
+            let Some(r) = s.pending.as_mut().filter(|r| r.info.request_id == request_id) else { continue };
+            if r.info.kind == "question" {
+                // Still asked, now in the app: keep telling, without buttons.
+                r.waiter = None;
+                r.info.options.clear();
+            } else {
                 s.pending = None;
             }
         }
@@ -346,9 +419,19 @@ impl Hub {
         deliver(req, out)
     }
 
-    pub fn answer_question(&mut self, request_id: &str, answer: &str) -> Result<(), String> {
+    /// `answers`: one per question, in order.
+    pub fn answer_question(&mut self, request_id: &str, answers: &[String]) -> Result<(), String> {
+        // Checked before taking it: a bad answer leaves the request for the app.
+        let valid = self.sessions.values().any(|s| {
+            s.pending.as_ref().is_some_and(|r| {
+                r.info.request_id == request_id && r.waiter.is_some() && question_reply(&r.input, answers).is_some()
+            })
+        });
+        if !valid {
+            return Err("Esa pregunta hay que contestarla en la app".into());
+        }
         let req = self.take_request(request_id, "question", "thinking")?;
-        let out = question_reply(&req.input, answer).ok_or("pregunta no válida")?;
+        let out = question_reply(&req.input, answers).ok_or("pregunta no válida")?;
         deliver(req, out)
     }
 
@@ -520,10 +603,19 @@ pub fn permission_reply(tool: &str, input: &Value, suggestions: &Value, decision
 
 /// PreToolUse output that answers an AskUserQuestion call
 /// (https://code.claude.com/docs/en/hooks#tools-that-require-user-interaction).
-pub fn question_reply(input: &Value, answer: &str) -> Option<Value> {
-    let question = input.pointer("/questions/0/question")?.as_str()?.to_string();
+/// `answers` holds one answer per question, in order: `answers` maps each
+/// question's text to its answer.
+pub fn question_reply(input: &Value, answers: &[String]) -> Option<Value> {
+    let qs = input.get("questions")?.as_array()?;
+    if qs.is_empty() || qs.len() != answers.len() {
+        return None;
+    }
+    let mut map = serde_json::Map::new();
+    for (q, a) in qs.iter().zip(answers) {
+        map.insert(q.get("question")?.as_str()?.to_string(), json!(a));
+    }
     let mut updated = input.clone();
-    updated.as_object_mut()?.insert("answers".into(), json!({ question: answer }));
+    updated.as_object_mut()?.insert("answers".into(), Value::Object(map));
     Some(json!({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -675,15 +767,69 @@ mod tests {
         let id = hub.open_request(&e, 10, tx).unwrap();
         let out = hub.merge(vec![], 10);
         assert_eq!(out[0].pending.as_ref().unwrap().options, vec!["React", "Vue"]);
-        hub.answer_question(&id, "Vue").unwrap();
+        hub.answer_question(&id, &["Vue".into()]).unwrap();
         let reply = rx.recv().unwrap().unwrap();
         assert_eq!(reply.pointer("/hookSpecificOutput/permissionDecision"), Some(&json!("allow")));
         assert_eq!(reply.pointer("/hookSpecificOutput/updatedInput/answers/¿Qué framework?"), Some(&json!("Vue")));
         assert_eq!(reply.pointer("/hookSpecificOutput/updatedInput/questions/0/header"), Some(&json!("FW")));
-        // Two questions: not something the dock can answer with one string.
-        let two = ev(json!({"session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion",
-            "tool_input": {"questions": [{"question": "a", "options": [{"label": "x"}]}, {"question": "b", "options": [{"label": "y"}]}]}}));
-        assert!(two.single_question().is_none());
+    }
+
+    fn ask(input: Value, event: &str) -> Event {
+        ev(json!({"session_id": "s1", "hook_event_name": event, "tool_name": "AskUserQuestion", "tool_input": input}))
+    }
+
+    #[test]
+    fn several_questions_are_answered_together() {
+        let mut hub = Hub::new();
+        let (tx, rx) = channel();
+        let e = ask(json!({"questions": [{"question": "a", "header": "A", "options": [{"label": "x"}, {"label": "z"}]}, {"question": "b", "options": [{"label": "y"}]}]}), "PreToolUse");
+        assert!(e.dock_can_answer());
+        let id = hub.open_request(&e, 10, tx).unwrap();
+        let p = hub.merge(vec![], 10)[0].pending.clone().unwrap();
+        assert_eq!(p.questions.len(), 2);
+        assert_eq!(p.questions[1].options, vec!["y"]);
+        // One answer short: refused, and the request is still there.
+        assert!(hub.answer_question(&id, &["z".into()]).is_err());
+        hub.answer_question(&id, &["z".into(), "y".into()]).unwrap();
+        let reply = rx.recv().unwrap().unwrap();
+        assert_eq!(reply.pointer("/hookSpecificOutput/updatedInput/answers"), Some(&json!({"a": "z", "b": "y"})));
+    }
+
+    #[test]
+    fn a_question_the_dock_cant_answer_is_only_told() {
+        let mut hub = Hub::new();
+        let multi = json!({"questions": [{"question": "¿Cuáles?", "multiSelect": true, "options": [{"label": "x"}, {"label": "y"}]}]});
+        // Multiple choice: not answered from the dock…
+        let pre = ask(multi.clone(), "PreToolUse");
+        assert!(!pre.dock_can_answer());
+        hub.apply(&pre, 10);
+        // …and its permission prompt isn't shown as "Permitir / Denegar" either.
+        let perm = ask(multi, "PermissionRequest");
+        assert!(!perm.dock_can_answer());
+        let (tx, _rx) = channel();
+        assert!(hub.open_request(&perm, 11, tx).is_none());
+        hub.apply(&perm, 11);
+        let a = &hub.merge(vec![], 12)[0];
+        let p = a.pending.as_ref().unwrap();
+        assert_eq!((p.kind, p.summary.as_str()), ("question", "¿Cuáles?"));
+        assert!(p.options.is_empty(), "no buttons: answered in the app");
+        assert_eq!(a.state, "attention");
+        // Answered in the app: gone.
+        hub.apply(&ev(json!({"session_id": "s1", "hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion"})), 13);
+        assert!(hub.merge(vec![], 14)[0].pending.is_none());
+    }
+
+    #[test]
+    fn an_unanswered_question_stays_told_after_the_wait() {
+        let mut hub = Hub::new();
+        let (tx, _rx) = channel();
+        let e = ask(json!({"questions": [{"question": "a", "options": [{"label": "x"}]}]}), "PreToolUse");
+        let id = hub.open_request(&e, 10, tx).unwrap();
+        hub.cancel_request(&id);
+        let p = hub.merge(vec![], 11)[0].pending.clone().unwrap();
+        assert_eq!(p.kind, "question");
+        assert!(p.options.is_empty());
+        assert!(hub.answer_question(&id, &["x".into()]).is_err(), "the app has it now");
     }
 
     #[test]
