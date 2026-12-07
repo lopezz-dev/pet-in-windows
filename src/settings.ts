@@ -27,6 +27,8 @@ export interface Settings {
   maxPets: number;
   showSubagents: boolean;
   celebrate: boolean; // "¡Listo!" + confetti when an agent finishes
+  // Updates
+  autoUpdate: boolean; // check GitHub Releases every few hours
 }
 
 export const PRESET_COLORS = [
@@ -58,7 +60,19 @@ export const DEFAULTS: Settings = {
   maxPets: 6,
   showSubagents: true,
   celebrate: true,
+  autoUpdate: true,
 };
+
+/** Mirror of `updates::Status` in src-tauri/src/updates.rs. */
+export interface UpdateStatus {
+  current: string;
+  state: "disabled" | "idle" | "checking" | "none" | "available" | "downloading" | "error";
+  message: string | null;
+  version: string | null;
+  notes: string | null;
+  progress: number | null;
+  checkedAt: number | null;
+}
 
 export const isTauri = "__TAURI_INTERNALS__" in window;
 const LS_KEY = "pet-settings";

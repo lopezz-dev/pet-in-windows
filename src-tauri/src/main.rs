@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod sessions;
+mod updates;
 
 use std::thread;
 use std::time::Duration;
@@ -95,7 +96,17 @@ fn main() {
     }
 
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![set_click_through, log_js, load_settings, save_settings, open_settings])
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            set_click_through,
+            log_js,
+            load_settings,
+            save_settings,
+            open_settings,
+            updates::update_status,
+            updates::check_update,
+            updates::install_update
+        ])
         .on_window_event(|w, e| {
             // Closing the settings window just hides it.
             if let WindowEvent::CloseRequested { api, .. } = e {
@@ -116,9 +127,10 @@ fn main() {
             let settings = MenuItem::with_id(app, "settings", "Ajustes…", true, None::<&str>)?;
             let toggle = MenuItem::with_id(app, "toggle", "Mostrar / ocultar", true, None::<&str>)?;
             let dismiss = MenuItem::with_id(app, "dismiss", "Despedir a las dormidas", true, None::<&str>)?;
+            let update = MenuItem::with_id(app, "update", "Buscar actualizaciones", true, None::<&str>)?;
             let demo = MenuItem::with_id(app, "demo", "Modo demo", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&settings, &toggle, &dismiss, &demo, &quit])?;
+            let menu = Menu::with_items(app, &[&settings, &toggle, &dismiss, &update, &demo, &quit])?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().cloned().expect("bundle icon"))
                 .tooltip("Pet in Windows")
@@ -128,6 +140,18 @@ fn main() {
                     "settings" => open_settings(app.clone()),
                     "demo" => {
                         let _ = app.emit_to("pet", "toggle-demo", ());
+                    }
+                    "update" => {
+                        // Settings shows the progress and any error.
+                        open_settings(app.clone());
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if updates::status(&app).state == "available" {
+                                updates::install(&app).await;
+                            } else {
+                                updates::check(&app).await;
+                            }
+                        });
                     }
                     "dismiss" => {
                         let _ = app.emit_to("pet", "dismiss-resting", ());
@@ -144,6 +168,12 @@ fn main() {
                     _ => {}
                 })
                 .build(app)?;
+
+            // --- Updates (GitHub Releases) ------------------------------------
+            updates::init(app.handle(), update.clone());
+            updates::spawn_checker(app.handle().clone(), |app| {
+                load_settings(app.clone()).get("autoUpdate").and_then(|v| v.as_bool()).unwrap_or(true)
+            });
 
             // --- Claude Code session watcher --------------------------------
             let handle = app.handle().clone();

@@ -761,6 +761,16 @@ if (isTauri) {
   await listen<{ x: number; y: number }>("cursor", (e) => {
     cursor = e.payload;
   });
+  // A new version: one pet mentions it once (the tray and Settings have the button).
+  let announced = "";
+  await listen<{ state: string; version: string | null }>("update-status", (e) => {
+    const v = e.payload.version;
+    if (e.payload.state !== "available" || !v || v === announced) return;
+    const pet = [...pets.values()].find((p) => !p.leaving && p.agent.kind === "main");
+    if (!pet) return;
+    announced = v;
+    pet.say(`¡Versión ${v} disponible! Mira la bandeja`, 9000);
+  });
   await listen("dismiss-resting", () => {
     for (const pet of [...pets.values()]) if (pet.resting && !pet.leaving) dismiss(pet);
   });
@@ -778,7 +788,8 @@ if (demo) setAgents(DEMO.map((a) => ({ ...a })));
 // ---------------------------------------------------------------------------
 let last = performance.now();
 function frame(now: number) {
-  const dt = Math.min(0.05, (now - last) / 1000);
+  // The first rAF timestamp can be earlier than performance.now(): never go back in time.
+  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
   last = now;
   ctx.clearRect(0, 0, W, H);
   updateHover(dt);

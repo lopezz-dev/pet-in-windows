@@ -1,22 +1,38 @@
+# Monthly and grouped, so updates arrive as a few PRs instead of a stream.
+# Major versions still come one by one: those are the ones worth a look.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+
   - package-ecosystem: npm
     directory: /
     schedule:
-      interval: weekly
-    # @tauri-apps/api and @tauri-apps/cli must move together (and with the
-    # tauri crate below): one PR per bump instead of three half-updates.
+      interval: monthly
     groups:
+      # @tauri-apps/api and @tauri-apps/cli must move together (and with the
+      # tauri crate below).
       tauri:
         patterns: ["@tauri-apps/*"]
+      npm-minor:
+        update-types: [minor, patch]
+
   - package-ecosystem: cargo
     directory: /src-tauri
     schedule:
-      interval: weekly
+      interval: monthly
     groups:
       tauri:
         patterns: ["tauri", "tauri-*"]
+      cargo-minor:
+        update-types: [minor, patch]
+    ignore:
+      # Tauri itself pulls windows-sys; ours should stay on the same version,
+      # or the app ships two copies for one function. Move it with Tauri.
+      - dependency-name: windows-sys
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]

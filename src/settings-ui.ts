@@ -1,7 +1,7 @@
 import "./bubbles.css";
 import "./settings.css";
 import { GLYPH_Z, THEMES, drawAlert, drawGlyph, drawPet, drawTarget, drawThought, themeOf, themePalette, type Pose, type ThemeDef } from "./art";
-import { DEFAULTS, PRESET_COLORS, loadSettings, onSettings, saveSettings, type Settings } from "./settings";
+import { DEFAULTS, PRESET_COLORS, isTauri, loadSettings, onSettings, saveSettings, type Settings, type UpdateStatus } from "./settings";
 
 type PreviewState = "working" | "thinking" | "waiting" | "attention";
 
@@ -174,6 +174,7 @@ const renderers = [
   toggle("showAllOpen", "showAllOpen"),
   toggle("showSubagents", "showSubagents"),
   toggle("celebrate", "celebrate"),
+  toggle("autoUpdate", "autoUpdate"),
 ];
 
 function render() {
@@ -195,6 +196,46 @@ onSettings((s) => {
   S = s;
   render();
 });
+
+// ---------------------------------------------------------------------------
+// Updates
+// ---------------------------------------------------------------------------
+let updateState: UpdateStatus | null = null;
+
+function renderUpdate(u: UpdateStatus) {
+  updateState = u;
+  $("app-version").textContent = u.current;
+  const msg = $("update-message");
+  const action = $<HTMLButtonElement>("update-action");
+  const when = u.checkedAt ? new Date(u.checkedAt).toLocaleString("es", { dateStyle: "short", timeStyle: "short" }) : "";
+  const text: Record<UpdateStatus["state"], string> = {
+    disabled: u.message ?? "Desactivadas",
+    idle: "Aún no se ha comprobado",
+    checking: "Comprobando…",
+    none: `Tienes la última versión${when ? ` · comprobado ${when}` : ""}`,
+    available: `Hay una versión nueva: ${u.version}`,
+    downloading: u.progress != null ? `Descargando… ${Math.round(u.progress * 100)} %` : "Descargando…",
+    error: u.message ?? "Algo ha fallado",
+  };
+  msg.textContent = text[u.state];
+  msg.classList.toggle("error", u.state === "error");
+  action.textContent = u.state === "available" ? `Instalar ${u.version} y reiniciar` : "Buscar ahora";
+  action.disabled = ["disabled", "checking", "downloading"].includes(u.state);
+}
+
+if (isTauri) {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const { listen } = await import("@tauri-apps/api/event");
+  await listen<UpdateStatus>("update-status", (e) => renderUpdate(e.payload));
+  renderUpdate(await invoke<UpdateStatus>("update_status"));
+  $("update-action").addEventListener("click", async () => {
+    const cmd = updateState?.state === "available" ? "install_update" : "check_update";
+    renderUpdate(await invoke<UpdateStatus>(cmd));
+  });
+} else {
+  $("update-message").textContent = "Solo en la app instalada";
+  $<HTMLButtonElement>("update-action").disabled = true;
+}
 
 // ---------------------------------------------------------------------------
 // Live preview
@@ -244,7 +285,8 @@ const zs: { x: number; y: number; life: number }[] = [];
 let last = performance.now();
 
 function frame(now: number) {
-  const dt = Math.min(0.05, (now - last) / 1000);
+  // The first rAF timestamp can be earlier than performance.now(): never go back in time.
+  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
   last = now;
   t += dt;
   const sc = Math.min(5, S.scale + 1); // a bit bigger than on the taskbar, but fits the box

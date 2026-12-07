@@ -115,6 +115,18 @@
           </div>
         </fieldset>
 
+        <fieldset>
+          <legend>Actualizaciones</legend>
+          <div class="row">
+            <label>Versión instalada <span id="app-version" class="version">—</span><small id="update-message" aria-live="polite"></small></label>
+            <button id="update-action" class="ghost" type="button">Buscar ahora</button>
+          </div>
+          <div class="row">
+            <label for="autoUpdate">Buscar actualizaciones automáticamente<small>cada 6 horas; instalar siempre lo decides tú</small></label>
+            <input id="autoUpdate" type="checkbox" class="toggle" />
+          </div>
+        </fieldset>
+
         <footer>
           <span id="saved" class="saved">Guardado</span>
           <button id="reset" class="ghost">Restablecer</button>
