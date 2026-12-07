@@ -7,11 +7,12 @@
 // the placement is simulated over the page (npm run dev → /dock.html).
 import "./dock.css";
 import { THEMES, themeOf } from "../art";
-import { HEAD_H, HEAD_W, STATE_COLORS, drawHead } from "../heads";
+import { HEAD_H, HEAD_W, REACT_TIME, STATE_COLORS, drawHead } from "../heads";
 import { DEFAULTS, applyAppearance, isTauri, loadSettings, nextAppearance, onSettings, saveSettings, type Appearance, type Settings } from "../settings";
 import { Demo } from "./demo";
 import { anchorFor, placeRect, type Anchor, type Rect } from "./layout";
 import { morph } from "./morph";
+import { icon } from "../icons";
 import { sourceOf, type Agent, type AgentState, type Source } from "./types";
 
 let S: Settings = await loadSettings();
@@ -114,6 +115,9 @@ let anchor: Anchor = guessAnchor();
 /** "Finished" notices: agent id → until (ms). */
 const doneUntil = new Map<string, number>();
 const prevState = new Map<string, AgentState>();
+const prevNeed = new Map<string, boolean>();
+/** One-off head reactions: agent id → what and when (performance.now()). */
+const reactions = new Map<string, { kind: "done" | "alert"; at: number }>();
 /** Notices closed with ×: `${id}|${requestId or kind}`. */
 const hiddenNotices = new Set<string>();
 /** Request ids already answered (hidden until the backend catches up). */
@@ -165,6 +169,11 @@ function setAgents(next: Agent[]) {
       setTimeout(render, 6050);
     }
     if (a.state !== "waiting") doneUntil.delete(a.id);
+    // Heads react to the moments that matter: finishing and needing you.
+    if (prev && prev !== a.state && a.state === "waiting" && (prev === "working" || prev === "thinking")) reactions.set(a.id, { kind: "done", at: performance.now() });
+    const need = needsYou(a);
+    if (need && prevNeed.get(a.id) === false) reactions.set(a.id, { kind: "alert", at: performance.now() });
+    prevNeed.set(a.id, need);
     prevState.set(a.id, a.state);
   }
   // A new request (or the old one gone) un-hides its notice.
@@ -235,7 +244,7 @@ function noticeCard(n: Notice) {
   const a = n.agent;
   const title = esc(a.name || a.project || "Conversación");
   const meta = [a.project, a.branch].filter(Boolean).map(esc).join(" · ");
-  const close = `<button type="button" class="close" data-act="hide" data-id="${esc(n.key)}" aria-label="Ocultar aviso">×</button>`;
+  const close = `<button type="button" class="close" data-act="hide" data-id="${esc(n.key)}" aria-label="Ocultar aviso">${icon("close", 16)}</button>`;
   const avatar = (c: string) => `<div class="avatar big">${head(a, 3)}<span class="dot" style="--c:${c}"></span></div>`;
   if (n.kind === "done") {
     return `<article class="notice done" data-notice="${esc(n.key)}">${close}
@@ -261,16 +270,11 @@ function noticeCard(n: Notice) {
 }
 
 const APPEARANCE_LABEL: Record<Appearance, string> = { system: "Tema: como Windows", light: "Tema: claro", dark: "Tema: oscuro" };
-const APPEARANCE_ICON: Record<Appearance, string> = {
-  system: `<rect x="2" y="3" width="12" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 3v8.5" stroke="currentColor" stroke-width="1.4"/><path d="M8 3h4.5A1.5 1.5 0 0 1 14 4.5v5.5A1.5 1.5 0 0 1 12.5 11.5H8z" fill="currentColor"/><path d="M5.5 14h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>`,
-  light: `<circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>`,
-  dark: `<path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>`,
-};
 /** Cycles system → light → dark; the icon shows the current choice. */
 function themeButton() {
   const a = S.appearance;
   const next = APPEARANCE_LABEL[nextAppearance(a)].replace("Tema: ", "");
-  return `<button type="button" class="icon" data-act="theme" aria-label="${APPEARANCE_LABEL[a]}. Cambiar a ${next}" title="${APPEARANCE_LABEL[a]} · clic: ${next}"><svg viewBox="0 0 16 16" aria-hidden="true">${APPEARANCE_ICON[a]}</svg></button>`;
+  return `<button type="button" class="icon" data-act="theme" aria-label="${APPEARANCE_LABEL[a]}. Cambiar a ${next}" title="${APPEARANCE_LABEL[a]} · clic: ${next}">${icon(a)}</button>`;
 }
 
 function panel(shown: Agent[], hidden: number) {
@@ -283,8 +287,8 @@ function panel(shown: Agent[], hidden: number) {
   return `<section class="panel" aria-label="Agentes">
     <div class="phead"><span class="ptitle">Agentes</span><span class="count">${count}</span>
       ${themeButton()}
-      <button type="button" class="icon${pinned ? " on" : ""}" data-act="pin" aria-pressed="${pinned}" aria-label="${pinned ? "Soltar" : "Fijar abierto"}" title="${pinned ? "Soltar" : "Fijar abierto"}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4l-.5 4 2.5 2v1H4V8l2.5-2zM8 9v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
-      <button type="button" class="icon" data-act="settings" aria-label="Ajustes" title="Ajustes"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+      <button type="button" class="icon${pinned ? " on" : ""}" data-act="pin" aria-pressed="${pinned}" aria-label="${pinned ? "Soltar" : "Fijar abierto"}" title="${pinned ? "Soltar" : "Fijar abierto"}">${icon("pin")}</button>
+      <button type="button" class="icon" data-act="settings" aria-label="Ajustes" title="Ajustes">${icon("settings")}</button>
     </div>
     <div class="chips" role="group" aria-label="Filtrar por origen">${chips}</div>
     ${rows.length ? `<ul class="rows">${rows.map(row).join("")}</ul>` : `<p class="empty">${shown.length ? "Nada con este filtro." : "No hay conversaciones abiertas."}</p>`}
@@ -419,7 +423,10 @@ function frame(now: number) {
     c.clearRect(0, 0, w, h);
     const a = byId.get(cv.dataset.head ?? "");
     const state = !a ? "sleep" : a.state === "idle" ? "sleep" : needsYou(a) ? "attention" : a.state;
-    drawHead(c, { theme: a ? themeFor(a) : themeOf(S.theme === "mix" ? "classic" : S.theme), color: a ? colorFor(a) : S.colorMode === "fixed" ? S.color : "#8d8d99", state, scale: sc, x: 0, y: 0, t: t + (a ? hash(a.id) % 7 : 0) });
+    const r = a ? reactions.get(a.id) : undefined;
+    const react = r ? { kind: r.kind, age: (now - r.at) / 1000 } : null;
+    if (r && react && react.age > REACT_TIME[r.kind]) reactions.delete(a!.id);
+    drawHead(c, { theme: a ? themeFor(a) : themeOf(S.theme === "mix" ? "classic" : S.theme), color: a ? colorFor(a) : S.colorMode === "fixed" ? S.color : "#8d8d99", state, scale: sc, x: 0, y: 0, t: t + (a ? hash(a.id) % 7 : 0), react });
   }
   // Confetti over the whole stack.
   const r = $stack.getBoundingClientRect();

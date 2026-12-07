@@ -3,6 +3,7 @@ import "./bubbles.css";
 import "./settings.css";
 import { GLYPH_Z, THEMES, drawAlert, drawGlyph, drawPet, drawTarget, drawThought, themeOf, themePalette, type Pose, type ThemeDef } from "./art";
 import { HEAD_H, HEAD_W, drawHead, type HeadState } from "./heads";
+import { icon, type IconName } from "./icons";
 import { DEFAULTS, PRESET_COLORS, applyAppearance, isTauri, loadSettings, onSettings, saveSettings, type HooksStatus, type Settings, type UpdateStatus } from "./settings";
 
 type PreviewState = "working" | "thinking" | "waiting" | "attention";
@@ -29,6 +30,7 @@ function showPage(p: Page) {
   $("pv-pets").hidden = p !== "pets";
   $("form").scrollTop = 0;
 }
+for (const el of $("nav").querySelectorAll<HTMLElement>(".nav-icon")) el.innerHTML = icon(el.dataset.icon as IconName);
 $("nav").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-page]");
   if (b) showPage(b.dataset.page as Page);
