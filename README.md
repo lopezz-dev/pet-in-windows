@@ -27,6 +27,23 @@ Las dormidas se vuelven transparentes cuando el ratón se acerca, para que veas 
 La bombilla de las antenas (o la linterna del casco) también indica el estado por color. Fuera de las mascotas la ventana
 deja pasar los clics, así que no estorba.
 
+## Dock
+
+Por defecto las conversaciones viven en un **dock**: una píldora pequeña junto a la bandeja con la cabeza
+de cada mascota y un punto de estado, así no tapan botones de la barra de tareas.
+
+| Gesto | Qué pasa |
+| --- | --- |
+| Ratón quieto sobre la píldora | Se despliega la lista: filtros por origen (Claude Code, Claude Desktop, Codex…), proyecto, rama, qué hace y acciones |
+| Clic en la píldora | Lo deja abierto (otro clic lo cierra) |
+| Arrastrar la píldora | Lo mueves donde quieras y se recuerda |
+| Clic derecho | Abre los ajustes |
+
+Los avisos salen del propio dock, apilados por prioridad: permiso, pregunta con opciones y «terminado»
+(con confeti, si celebrar está activado, y se pliega a los 6 s). En **Ajustes → Vista** eliges dock,
+mascotas paseando (el modo clásico) o ambos, y la posición: abajo a la derecha o a la izquierda, arriba al
+centro, en un lateral o personalizada.
+
 ## Descargar
 
 1. Ve a [**Releases**](../../releases/latest) y baja `Pet.in.Windows_x.y.z_x64-setup.exe`.

@@ -1,0 +1,723 @@
+// The dock: a small pill that gathers every agent conversation. Hover to
+// expand it into a list (a click on the pill keeps it open); permission
+// requests, questions and "finished" open it on their own as notices.
+//
+// The window is click-through except over the visible pill/panel/notices, like
+// the pet window. Rust places it (src-tauri/src/dock.rs); in a plain browser
+// the placement is simulated over the page (npm run dev → /dock.html).
+import "./dock.css";
+import { THEMES, themeOf } from "../art";
+import { HEAD_H, HEAD_W, drawHead } from "../heads";
+import { DEFAULTS, isTauri, loadSettings, onSettings, saveSettings, type Settings } from "../settings";
+import { Demo } from "./demo";
+import { anchorFor, placeRect, type Anchor, type Rect } from "./layout";
+import { sourceOf, type Agent, type AgentState, type Source } from "./types";
+
+let S: Settings = await loadSettings();
+
+const $win = document.getElementById("win")!;
+const $dock = document.getElementById("dock")!;
+const $stack = document.getElementById("stack")!;
+const $fx = document.getElementById("fx") as HTMLCanvasElement;
+const fx = $fx.getContext("2d")!;
+
+// ---------------------------------------------------------------------------
+// Look
+// ---------------------------------------------------------------------------
+const STATE_COLOR: Record<AgentState, string> = {
+  working: "#f5c542",
+  thinking: "#a78bfa",
+  waiting: "#4ade80",
+  attention: "#ff5a5f",
+  idle: "#6b7280",
+};
+const QUESTION_COLOR = "#a78bfa";
+
+const SOURCES: { id: Source; label: string; always: boolean }[] = [
+  { id: "claude-code", label: "Claude Code", always: true },
+  { id: "claude-desktop", label: "Claude Desktop", always: true },
+  { id: "codex", label: "Codex", always: true },
+  { id: "gemini", label: "Gemini", always: false },
+  { id: "other", label: "Otros", always: false },
+];
+
+function hash(s: string) {
+  let h = 2166136261;
+  for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return h >>> 0;
+}
+/** Same theme and colour as the agent's pet (src/main.ts). */
+const themeFor = (a: Agent) => (S.theme === "mix" ? THEMES[(hash(a.id) >>> 3) % THEMES.length] : themeOf(S.theme));
+function colorFor(a: Agent) {
+  if (S.colorMode === "fixed") return S.color;
+  const list = S.autoColors.length ? S.autoColors : DEFAULTS.autoColors;
+  return list[hash(a.id) % list.length];
+}
+
+const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + "…" : s);
+
+function originLabel(a: Agent) {
+  switch (sourceOf(a)) {
+    case "claude-desktop":
+      return "Claude Desktop";
+    case "codex":
+      return "Codex";
+    case "gemini":
+      return "Gemini CLI";
+    case "other":
+      return "Otro agente";
+    default: {
+      const e = a.entrypoint;
+      if (e === "cli") return "Claude Code · terminal";
+      return e && e !== "claude-desktop" ? `Claude Code · ${e}` : "Claude Code";
+    }
+  }
+}
+
+const needsYou = (a: Agent) => a.state === "attention" || !!a.pending;
+const resting = (a: Agent) => !needsYou(a) && (a.state === "waiting" || a.state === "idle");
+const dotColor = (a: Agent) => (a.pending?.kind === "question" ? QUESTION_COLOR : needsYou(a) ? STATE_COLOR.attention : STATE_COLOR[a.state]);
+
+function statusOf(a: Agent): [string, string] {
+  if (a.pending?.kind === "question") return ["Te pregunta", a.pending.summary];
+  if (a.pending) return ["Necesita permiso", [a.pending.tool, a.pending.summary].filter(Boolean).join(" ")];
+  switch (a.state) {
+    case "attention":
+      return ["Necesita permiso", a.activity];
+    case "working":
+      return ["Trabajando", a.activity || "…"];
+    case "thinking":
+      return ["Pensando", "…"];
+    case "waiting":
+      return ["Terminado", a.lastText ? `«${clip(a.lastText, 90)}»` : ""];
+    case "idle":
+      return ["Durmiendo", ""];
+  }
+}
+
+function ago(a: Agent) {
+  if (!resting(a)) return "ahora";
+  const min = Math.floor(a.idleMs / 60_000);
+  if (min < 1) return "hace un momento";
+  if (min < 60) return `hace ${min} min`;
+  return `hace ${Math.floor(min / 60)} h`;
+}
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+let demo: Demo | null = isTauri ? null : new Demo();
+let input: Agent[] = [];
+/** Sessions you sent away; they come back if they start working again. */
+const dismissed = new Set<string>();
+let filter: Source | "all" = "all";
+let hover = false;
+let pinned = false;
+let anchor: Anchor = guessAnchor();
+/** "Finished" notices: agent id → until (ms). */
+const doneUntil = new Map<string, number>();
+const prevState = new Map<string, AgentState>();
+/** Notices closed with ×: `${id}|${requestId or kind}`. */
+const hiddenNotices = new Set<string>();
+/** Request ids already answered (hidden until the backend catches up). */
+const answered = new Set<string>();
+/** Short inline messages ("Disponible pronto") per agent id. */
+const notes = new Map<string, { text: string; until: number }>();
+
+const PRIORITY = (a: Agent) => (needsYou(a) ? 0 : a.state === "working" || a.state === "thinking" ? 1 : a.state === "waiting" ? 2 : 3);
+
+/** Same rules as the pets: active ones, plus finished ones for `idleMinutes`. */
+function lists() {
+  const all = input.filter((a) => a.kind === "main");
+  for (const a of all) if (a.state === "working" || a.state === "thinking" || needsYou(a)) dismissed.delete(a.id);
+  const keepFor = Math.max(12_000, S.idleMinutes * 60_000);
+  const shown: Agent[] = [];
+  let hidden = 0;
+  for (const a of all) {
+    if (dismissed.has(a.id)) continue;
+    if (!resting(a) || S.showAllOpen || a.idleMs < keepFor) shown.push(a);
+    else hidden++;
+  }
+  shown.sort((a, b) => PRIORITY(a) - PRIORITY(b) || a.idleMs - b.idleMs || a.id.localeCompare(b.id));
+  return { shown, hidden };
+}
+
+const subCount = (id: string) => (S.showSubagents ? input.filter((a) => a.kind === "sub" && a.parentId === id).length : 0);
+
+type Notice = { kind: "permission" | "question" | "done"; agent: Agent; key: string };
+function notices(shown: Agent[]): Notice[] {
+  const out: Notice[] = [];
+  const now = performance.now();
+  for (const a of shown) {
+    if (a.pending && !answered.has(a.pending.requestId)) out.push({ kind: a.pending.kind, agent: a, key: `${a.id}|${a.pending.requestId}` });
+    else if (a.state === "attention" && !a.pending) out.push({ kind: "permission", agent: a, key: `${a.id}|attention` });
+    else if ((doneUntil.get(a.id) ?? 0) > now && a.state === "waiting") out.push({ kind: "done", agent: a, key: `${a.id}|done` });
+  }
+  const rank = { permission: 0, question: 1, done: 2 };
+  return out.filter((n) => !hiddenNotices.has(n.key)).sort((a, b) => rank[a.kind] - rank[b.kind]);
+}
+
+function setAgents(next: Agent[]) {
+  input = next;
+  for (const a of next) {
+    if (a.kind !== "main") continue;
+    const prev = prevState.get(a.id);
+    if (prev && prev !== a.state && a.state === "waiting" && (prev === "working" || prev === "thinking") && S.celebrate) {
+      doneUntil.set(a.id, performance.now() + 6000);
+      celebrateSoon.add(a.id);
+      setTimeout(render, 6050);
+    }
+    if (a.state !== "waiting") doneUntil.delete(a.id);
+    prevState.set(a.id, a.state);
+  }
+  // A new request (or the old one gone) un-hides its notice.
+  const live = new Set(next.map((a) => (a.pending ? `${a.id}|${a.pending.requestId}` : a.state === "attention" ? `${a.id}|attention` : "")));
+  for (const k of hiddenNotices) if (!k.endsWith("|done") && !live.has(k)) hiddenNotices.delete(k);
+  for (const id of answered) if (!next.some((a) => a.pending?.requestId === id)) answered.delete(id);
+  render();
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+const head = (a: Agent | null, scale: number) =>
+  `<canvas class="head" data-head="${a ? esc(a.id) : ""}" data-scale="${scale}" width="${HEAD_W * scale}" height="${HEAD_H * scale}" style="width:${HEAD_W * scale}px;height:${HEAD_H * scale}px" aria-hidden="true"></canvas>`;
+
+const btn = (label: string, act: string, id: string, cls = "", arg = "") =>
+  `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${esc(id)}"${arg ? ` data-arg="${esc(arg)}"` : ""}>${esc(label)}</button>`;
+
+function noteFor(id: string) {
+  const n = notes.get(id);
+  return n && n.until > Date.now() ? `<span class="note" role="status">${esc(n.text)}</span>` : "";
+}
+
+function permissionButtons(a: Agent) {
+  if (!a.pending || a.pending.kind !== "permission") return btn("Ir a la conversación", "open", a.id, "primary");
+  return btn("Permitir", "allow", a.id, "primary") + btn("Siempre", "always", a.id) + btn("Denegar", "deny", a.id, "danger");
+}
+
+function questionButtons(a: Agent) {
+  const opts = a.pending?.options ?? [];
+  return opts.map((o, i) => btn(o, "answer", a.id, i === 0 ? "primary" : "", o)).join("") + btn("Responder en la app", "open", a.id);
+}
+
+/** Requests and finished ones always show their buttons (as in the mockups);
+ *  busy rows get "open" on hover only, floating, so rows never change height. */
+function actionsFor(a: Agent) {
+  if (a.pending?.kind === "question") return `<div class="actions">${questionButtons(a)}${noteFor(a.id)}</div>`;
+  if (needsYou(a)) return `<div class="actions">${permissionButtons(a)}${noteFor(a.id)}</div>`;
+  if (resting(a)) return `<div class="actions">${btn("Abrir conversación", "open", a.id)}${btn("Despedir", "dismiss", a.id)}${noteFor(a.id)}</div>`;
+  const note = noteFor(a.id);
+  return `<div class="quick${note ? " show" : ""}">${note || btn("Abrir conversación", "open", a.id, "small")}</div>`;
+}
+
+function row(a: Agent) {
+  const [label, detail] = statusOf(a);
+  const color = dotColor(a);
+  const subs = subCount(a.id);
+  const sub = [a.project, a.branch].filter(Boolean).map(esc).join(" · ");
+  const alert = needsYou(a);
+  return `<li class="row${alert ? " alert" : ""}" data-row="${esc(a.id)}">
+    <div class="avatar">${head(a, 2)}<span class="dot" style="--c:${color}"></span></div>
+    <div class="body">
+      <div class="line1"><span class="title">${esc(a.name || a.project || "Conversación")}</span><span class="time">${esc(ago(a))}</span></div>
+      <div class="meta">${sub}${sub ? " · " : ""}<span class="origin">${esc(originLabel(a))}</span>${subs ? ` · ${subs} subagente${subs > 1 ? "s" : ""}` : ""}</div>
+      <div class="status" style="--c:${color}"><span class="label">${esc(label)}</span>${detail ? `<span class="detail">${esc(detail)}</span>` : ""}</div>
+      ${actionsFor(a)}
+    </div>
+  </li>`;
+}
+
+function noticeCard(n: Notice) {
+  const a = n.agent;
+  const title = esc(a.name || a.project || "Conversación");
+  const meta = [a.project, a.branch].filter(Boolean).map(esc).join(" · ");
+  const close = `<button type="button" class="close" data-act="hide" data-id="${esc(n.key)}" aria-label="Ocultar aviso">×</button>`;
+  const avatar = (c: string) => `<div class="avatar big">${head(a, 3)}<span class="dot" style="--c:${c}"></span></div>`;
+  if (n.kind === "done") {
+    return `<article class="notice done" data-notice="${esc(n.key)}">${close}
+      <header>${avatar(STATE_COLOR.waiting)}<div><span class="kicker" style="--c:${STATE_COLOR.waiting}">Terminado · hace un momento</span><span class="ntitle">${title}</span></div></header>
+      ${a.lastText ? `<p class="text">«${esc(clip(a.lastText, 160))}»</p>` : ""}
+      <div class="actions">${btn("Abrir conversación", "open", a.id, "primary")}${btn("Despedir", "dismiss", a.id)}${noteFor(a.id)}</div>
+    </article>`;
+  }
+  if (n.kind === "question") {
+    return `<article class="notice question" data-notice="${esc(n.key)}">${close}
+      <header>${avatar(QUESTION_COLOR)}<div><span class="kicker" style="--c:${QUESTION_COLOR}">Te hace una pregunta · ${esc(originLabel(a))}</span><span class="ntitle">${title}</span></div></header>
+      <p class="text">${esc(a.pending?.summary ?? "")}</p>
+      <div class="actions">${questionButtons(a)}${noteFor(a.id)}</div>
+    </article>`;
+  }
+  const cmd = a.pending ? [a.pending.tool === "Bash" ? "$" : a.pending.tool, a.pending.summary].filter(Boolean).join(" ") : a.activity;
+  return `<article class="notice permission" data-notice="${esc(n.key)}">${close}
+    <header>${avatar(STATE_COLOR.attention)}<div><span class="kicker" style="--c:${STATE_COLOR.attention}">Necesita tu permiso · ${esc(originLabel(a))}</span><span class="ntitle">${title}</span></div></header>
+    ${cmd ? `<div class="cmd">${esc(cmd)}</div>` : ""}
+    ${meta ? `<p class="text dim">${meta}</p>` : ""}
+    <div class="actions">${permissionButtons(a)}${noteFor(a.id)}</div>
+  </article>`;
+}
+
+function panel(shown: Agent[], hidden: number) {
+  const present = new Set(shown.map(sourceOf));
+  const chips = [{ id: "all" as const, label: "Todas" }, ...SOURCES.filter((s) => s.always || present.has(s.id))]
+    .map((c) => `<button type="button" class="chip${filter === c.id ? " on" : ""}" data-act="filter" data-id="${c.id}" aria-pressed="${filter === c.id}">${c.label}</button>`)
+    .join("");
+  const rows = shown.filter((a) => filter === "all" || sourceOf(a) === filter);
+  const count = `${shown.length} activa${shown.length === 1 ? "" : "s"}${hidden ? ` · ${hidden} dormida${hidden === 1 ? "" : "s"} oculta${hidden === 1 ? "" : "s"}` : ""}`;
+  return `<section class="panel" aria-label="Agentes">
+    <div class="phead"><span class="ptitle">Agentes</span><span class="count">${count}</span>
+      <button type="button" class="icon${pinned ? " on" : ""}" data-act="pin" aria-pressed="${pinned}" aria-label="${pinned ? "Soltar" : "Fijar abierto"}" title="${pinned ? "Soltar" : "Fijar abierto"}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4l-.5 4 2.5 2v1H4V8l2.5-2zM8 9v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
+      <button type="button" class="icon" data-act="settings" aria-label="Ajustes" title="Ajustes"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+    </div>
+    <div class="chips" role="group" aria-label="Filtrar por origen">${chips}</div>
+    ${rows.length ? `<ul class="rows">${rows.map(row).join("")}</ul>` : `<p class="empty">${shown.length ? "Nada con este filtro." : "No hay conversaciones abiertas."}</p>`}
+  </section>`;
+}
+
+function pill(shown: Agent[]) {
+  const need = shown.filter(needsYou).length;
+  const busy = shown.filter((a) => a.state === "working" || a.state === "thinking").length;
+  const max = anchor.vertical ? 4 : 5;
+  const heads = shown.slice(0, max);
+  const more = shown.length - heads.length;
+  const text = need ? `${need} te necesita${need > 1 ? "n" : ""}` : busy ? `${busy} trabajando` : "Nada pendiente";
+  const short = need ? `${need}` : busy ? `${busy}` : "";
+  const items = heads.length
+    ? heads.map((a) => `<span class="phead-item">${head(a, 2)}<span class="pdot" style="--c:${dotColor(a)}"></span></span>`).join("")
+    : `<span class="phead-item">${head(null, 2)}</span>`;
+  const label = anchor.vertical ? (short ? `<span class="ptext${need ? " need" : ""}">${short}</span>` : "") : `<span class="ptext${need ? " need" : busy ? " busy" : ""}">${text}</span>`;
+  return `<button type="button" class="pill${need ? " need" : ""}${pinned ? " pinned" : ""}" data-act="pill" aria-expanded="${hover || pinned}" aria-label="Agentes: ${esc(text)}">${items}${more > 0 ? `<span class="more">+${more}</span>` : ""}${label}</button>`;
+}
+
+let lastHtml = "";
+let lastSize = "";
+function render() {
+  const { shown, hidden } = lists();
+  const expanded = hover || pinned;
+  const ns = expanded ? [] : notices(shown);
+  let top = "";
+  if (expanded) top = panel(shown, hidden);
+  else if (ns.length) top = `<div class="notices">${ns.map(noticeCard).join("")}</div>`;
+  const html = top + pill(shown);
+  $win.className = `ax-${anchor.ax} ay-${anchor.ay}${anchor.vertical ? " vertical" : ""}${expanded ? " expanded" : ""}`;
+  if (html !== lastHtml) {
+    // Keep the list's scroll position across refreshes.
+    const scroll = $stack.querySelector(".rows")?.scrollTop ?? 0;
+    $stack.innerHTML = html;
+    const rows = $stack.querySelector(".rows");
+    if (rows) rows.scrollTop = scroll;
+    lastHtml = html;
+    for (const id of celebrateSoon) confetti(id);
+    celebrateSoon.clear();
+  }
+  report();
+}
+
+/** Tell Rust (or the browser simulation) how big we are and where the pill is. */
+function report() {
+  const r = $dock.getBoundingClientRect();
+  const p = $stack.querySelector(".pill")?.getBoundingClientRect();
+  if (!p) return;
+  const size = { w: Math.ceil(r.width), h: Math.ceil(r.height) };
+  const pillRect: Rect = { x: p.left - r.left, y: p.top - r.top, w: p.width, h: p.height };
+  const key = JSON.stringify([size, pillRect, S.dockPosition, S.dockOffset]);
+  if (key === lastSize) return;
+  lastSize = key;
+  if (isTauri) {
+    import("@tauri-apps/api/core").then(({ invoke }) =>
+      invoke<Anchor | null>("dock_resize", { w: size.w, h: size.h, pill: pillRect }).then((a) => a && setAnchor(a)),
+    );
+  } else {
+    simulatePlacement(size, pillRect);
+  }
+}
+
+function setAnchor(a: Anchor) {
+  if (a.ax === anchor.ax && a.ay === anchor.ay && a.vertical === anchor.vertical) return;
+  anchor = a;
+  lastHtml = ""; // vertical pill has a different markup
+  render();
+}
+
+function guessAnchor(): Anchor {
+  return anchorFor(S.dockPosition, S.dockOffset, { w: window.screen.availWidth, h: window.screen.availHeight });
+}
+
+// --- Browser simulation: the page is the screen, #win is the window ----------
+const sim = { x: 0, y: 0, w: 0, h: 0, drag: null as null | { sx: number; sy: number; x: number; y: number } };
+function simArea() {
+  return { w: window.innerWidth, h: window.innerHeight - 48 }; // a fake taskbar
+}
+function simulatePlacement(size: { w: number; h: number }, pillRect: Rect) {
+  const area = simArea();
+  const a = anchorFor(S.dockPosition, S.dockOffset, area);
+  if (!sim.drag) {
+    const { x, y } = placeRect(S.dockPosition, S.dockOffset, area, size, pillRect);
+    Object.assign(sim, { x, y });
+  }
+  Object.assign(sim, size);
+  Object.assign($win.style, { left: `${sim.x}px`, top: `${sim.y}px`, width: `${size.w}px`, height: `${size.h}px` });
+  if (a.ax !== anchor.ax || a.ay !== anchor.ay || a.vertical !== anchor.vertical) setAnchor(a);
+}
+
+// ---------------------------------------------------------------------------
+// Heads + confetti (animated)
+// ---------------------------------------------------------------------------
+const celebrateSoon = new Set<string>();
+interface Bit {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  c: string;
+}
+const bits: Bit[] = [];
+function confetti(id: string) {
+  const card = $stack.querySelector<HTMLElement>(`[data-notice="${CSS.escape(id)}|done"]`) ?? $stack.querySelector<HTMLElement>(".pill");
+  if (!card) return;
+  const s = $stack.getBoundingClientRect();
+  const r = card.getBoundingClientRect();
+  const colors = ["#f5c542", "#ff5a5f", "#4ade80", "#6a9fe0", "#ffffff", "#a78bfa"];
+  for (let i = 0; i < 40; i++) {
+    // A short pop from inside the card: the window ends at its edges.
+    bits.push({ x: r.left - s.left + 20 + Math.random() * (r.width - 40), y: r.top - s.top + 30 + Math.random() * 20, vx: (Math.random() - 0.5) * 140, vy: -60 - Math.random() * 90, life: 1.2 + Math.random() * 0.8, c: colors[i % colors.length] });
+  }
+}
+
+let last = performance.now();
+function frame(now: number) {
+  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
+  last = now;
+  const t = now / 1000;
+  const byId = new Map(input.map((a) => [a.id, a]));
+  const dpr = window.devicePixelRatio || 1;
+  for (const cv of $stack.querySelectorAll<HTMLCanvasElement>("canvas.head")) {
+    const sc = Number(cv.dataset.scale);
+    const w = Math.round(HEAD_W * sc * dpr);
+    const h = Math.round(HEAD_H * sc * dpr);
+    if (cv.width !== w) cv.width = w;
+    if (cv.height !== h) cv.height = h;
+    const c = cv.getContext("2d")!;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.imageSmoothingEnabled = false;
+    c.clearRect(0, 0, w, h);
+    const a = byId.get(cv.dataset.head ?? "");
+    const state = !a ? "sleep" : a.state === "idle" ? "sleep" : needsYou(a) ? "attention" : a.state;
+    drawHead(c, { theme: a ? themeFor(a) : themeOf(S.theme === "mix" ? "classic" : S.theme), color: a ? colorFor(a) : S.colorMode === "fixed" ? S.color : "#8d8d99", state, scale: sc, x: 0, y: 0, t: t + (a ? hash(a.id) % 7 : 0) });
+  }
+  // Confetti over the whole stack.
+  const r = $stack.getBoundingClientRect();
+  if ($fx.width !== Math.round(r.width * dpr) || $fx.height !== Math.round(r.height * dpr)) {
+    $fx.width = Math.round(r.width * dpr);
+    $fx.height = Math.round(r.height * dpr);
+    $fx.style.width = `${r.width}px`;
+    $fx.style.height = `${r.height}px`;
+  }
+  fx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  fx.clearRect(0, 0, r.width, r.height);
+  for (let i = bits.length - 1; i >= 0; i--) {
+    const b = bits[i];
+    b.life -= dt;
+    if (b.life <= 0) {
+      bits.splice(i, 1);
+      continue;
+    }
+    b.vy += 420 * dt;
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+    fx.globalAlpha = Math.min(1, b.life * 2);
+    fx.fillStyle = b.c;
+    fx.fillRect(Math.round(b.x), Math.round(b.y), 4, 4);
+  }
+  fx.globalAlpha = 1;
+  updateHover(dt);
+  requestAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------------------
+// Hover, click-through, pin and drag
+// ---------------------------------------------------------------------------
+let cursor = { x: -1, y: -1 };
+let clickThrough = true;
+let overT = 0;
+let outT = 0;
+let dragging = false;
+/** After a click closes the dock, hovering opens it again only once the cursor left. */
+let hoverLock = false;
+
+async function setClickThrough(ignore: boolean) {
+  if (ignore === clickThrough) return;
+  clickThrough = ignore;
+  $win.dataset.clickThrough = String(ignore);
+  if (isTauri) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("set_click_through", { ignore });
+  }
+}
+
+/** What's under the cursor: only the visible shapes, never the empty window. */
+function hit(): "pill" | "panel" | null {
+  const w = $win.getBoundingClientRect();
+  const inside = (el: Element | null) => {
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    const x = cursor.x + w.left;
+    const y = cursor.y + w.top;
+    return x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1;
+  };
+  if (inside($stack.querySelector(".pill"))) return "pill";
+  for (const el of $stack.querySelectorAll(".panel, .notice")) if (inside(el)) return "panel";
+  return null;
+}
+
+// Expanding needs a short rest on the pill (just crossing it to reach the
+// taskbar shouldn't open it); leaving gets a short grace to cross the gap.
+const HOVER_IN = 0.18;
+const HOVER_OUT = 0.45;
+
+function updateHover(dt: number) {
+  const h = hit();
+  if (!h) hoverLock = false;
+  if (h) {
+    outT = 0;
+    overT += dt;
+  } else {
+    overT = 0;
+    outT += dt;
+  }
+  if (!hover && h === "pill" && overT >= HOVER_IN && !dragging && !pressed && !hoverLock) {
+    hover = true;
+    render();
+  } else if (hover && !pinned && !h && outT >= HOVER_OUT && !dragging) {
+    hover = false;
+    render();
+  }
+  setClickThrough(!h && !dragging);
+}
+
+// Pill: click pins, drag moves (and saves the spot as "custom"). The pointer is
+// captured by #win, which is never re-rendered (the pill itself can be).
+let pressed: { x: number; y: number; id: number } | null = null;
+$stack.addEventListener("pointerdown", (e) => {
+  const pillEl = (e.target as HTMLElement).closest(".pill");
+  if (!pillEl || e.button !== 0) return;
+  pressed = { x: e.screenX, y: e.screenY, id: e.pointerId };
+  $win.setPointerCapture(e.pointerId);
+  if (!isTauri) sim.drag = { sx: e.clientX, sy: e.clientY, x: sim.x, y: sim.y };
+});
+window.addEventListener("pointermove", (e) => {
+  if (!pressed) return;
+  if (!dragging && Math.hypot(e.screenX - pressed.x, e.screenY - pressed.y) > 4) {
+    dragging = true;
+    hover = false;
+    $win.classList.add("dragging");
+    render();
+    if (isTauri) import("@tauri-apps/api/core").then(({ invoke }) => invoke("dock_drag", { phase: "start" }));
+  }
+  if (dragging && !isTauri && sim.drag) {
+    // Rust moves the real window from the global cursor; here we move #win.
+    sim.x = sim.drag.x + e.clientX - sim.drag.sx;
+    sim.y = sim.drag.y + e.clientY - sim.drag.sy;
+    Object.assign($win.style, { left: `${sim.x}px`, top: `${sim.y}px` });
+  }
+});
+function endPress(e: Event, cancel = false) {
+  if (!pressed) return;
+  if ($win.hasPointerCapture(pressed.id)) $win.releasePointerCapture(pressed.id);
+  pressed = null;
+  if (!dragging) {
+    sim.drag = null;
+    if (!cancel && e.type === "pointerup") {
+      pinned = !pinned;
+      hover = pinned;
+      hoverLock = !pinned;
+      render();
+    }
+    return;
+  }
+  dragging = false;
+  $win.classList.remove("dragging");
+  if (isTauri) {
+    import("@tauri-apps/api/core").then(({ invoke }) => invoke("dock_drag", { phase: cancel ? "cancel" : "end" }));
+  } else {
+    const p = $stack.querySelector(".pill")!.getBoundingClientRect();
+    sim.drag = null;
+    if (!cancel) saveSettings({ ...S, dockPosition: "custom", dockOffset: { x: Math.round(p.left + p.width / 2), y: Math.round(p.top + p.height / 2) } });
+  }
+}
+window.addEventListener("pointerup", (e) => endPress(e));
+window.addEventListener("pointercancel", (e) => endPress(e, true));
+
+// Right click on the pill opens Settings, like on a pet.
+$stack.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  if ((e.target as HTMLElement).closest(".pill")) openSettings();
+});
+
+async function openSettings() {
+  if (isTauri) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    invoke("open_settings");
+  } else {
+    window.open("/settings.html", "_blank");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Actions (the backend commands of the dock contract)
+// ---------------------------------------------------------------------------
+function say(id: string, text: string) {
+  notes.set(id, { text, until: Date.now() + 2600 });
+  render();
+  setTimeout(render, 2700);
+}
+
+/** Calls a backend command; missing ones (backend not merged yet) say so. */
+async function call(cmd: string, args: Record<string, unknown>, id: string) {
+  if (!isTauri) return say(id, "Disponible pronto");
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke(cmd, args);
+    return true;
+  } catch (err) {
+    console.warn(`${cmd}:`, err);
+    say(id, "Disponible pronto");
+    return false;
+  }
+}
+
+$stack.addEventListener("click", async (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
+  if (!b) return;
+  const act = b.dataset.act!;
+  const id = b.dataset.id ?? "";
+  const a = input.find((x) => x.id === id);
+  switch (act) {
+    case "pill":
+      return; // handled on pointerup (click vs drag)
+    case "pin":
+      pinned = !pinned;
+      if (!pinned) hover = hit() !== null;
+      return render();
+    case "settings":
+      return openSettings();
+    case "filter":
+      filter = id as Source | "all";
+      return render();
+    case "hide":
+      hiddenNotices.add(id);
+      return render();
+    case "open":
+      // The contract has no command to open a conversation yet.
+      return say(id, "Disponible pronto");
+    case "dismiss": {
+      if (!a || needsYou(a)) return;
+      dismissed.add(id);
+      doneUntil.delete(id);
+      if (demo) demo.dismiss(id);
+      else call("dismiss_session", { id }, id); // also hidden locally, like the pets
+      return render();
+    }
+    case "allow":
+    case "always":
+    case "deny":
+    case "answer": {
+      const req = a?.pending?.requestId;
+      if (!a || !req) return;
+      const answer = act === "answer" ? (b.dataset.arg ?? "") : act;
+      if (demo) {
+        demo.answer(req, answer);
+        answered.add(req);
+        return setAgents(demo.snapshot());
+      }
+      const ok = act === "answer" ? await call("answer_question", { requestId: req, answer }, id) : await call("respond_permission", { requestId: req, decision: act }, id);
+      if (ok) {
+        answered.add(req);
+        render();
+      }
+      return;
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Wiring
+// ---------------------------------------------------------------------------
+onSettings((s) => {
+  const moved = s.dockPosition !== S.dockPosition || JSON.stringify(s.dockOffset) !== JSON.stringify(S.dockOffset);
+  S = s;
+  if (moved && !isTauri) setAnchor(anchorFor(S.dockPosition, S.dockOffset, simArea()));
+  lastHtml = "";
+  lastSize = "";
+  render();
+});
+
+if (isTauri) {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const log = (msg: string) => invoke("log_js", { msg: `dock: ${msg}` }).catch(() => {});
+  window.addEventListener("error", (e) => log(`error: ${e.message} @ ${e.filename}:${e.lineno}`));
+  window.addEventListener("unhandledrejection", (e) => log(`rejection: ${String(e.reason)}`));
+  const { listen } = await import("@tauri-apps/api/event");
+  await listen<Agent[]>("agents", (e) => {
+    if (!demo) setAgents(e.payload);
+  });
+  await listen<{ x: number; y: number }>("cursor", (e) => {
+    cursor = e.payload;
+  });
+  await listen("dismiss-resting", () => {
+    for (const a of input) if (a.kind === "main" && resting(a)) dismissed.add(a.id);
+    render();
+  });
+  await listen("toggle-demo", () => {
+    demo = demo ? null : new Demo();
+    prevState.clear();
+    setAgents(demo ? demo.snapshot() : []);
+  });
+  window.addEventListener("blur", () => {
+    // The mouse button can be released outside the window mid-drag.
+    if (dragging) endPress(new Event("blur"));
+  });
+} else {
+  document.body.classList.add("browser");
+  window.addEventListener("mousemove", (e) => {
+    const r = $win.getBoundingClientRect();
+    cursor = { x: e.clientX - r.left, y: e.clientY - r.top };
+  });
+  window.addEventListener("resize", () => {
+    lastSize = "";
+    render();
+  });
+}
+
+setInterval(() => {
+  if (demo) setAgents(demo.step());
+  else render(); // refreshes "hace N min" and expired notes
+}, 3000);
+if (demo) setAgents(demo.snapshot());
+else render();
+requestAnimationFrame(frame);
+
+// For scripted checks (Playwright) in development.
+if (import.meta.env.DEV) {
+  Object.assign(window, {
+    __dock: {
+      get state() {
+        return { hover, pinned, anchor, clickThrough, dragging, notices: notices(lists().shown).map((n) => n.kind) };
+      },
+      demo: () => demo,
+      setAgents,
+      settings: (patch: Partial<Settings>) => saveSettings({ ...S, ...patch }),
+      finish: (id: string) => {
+        const a = demo?.find(id);
+        if (!a || !demo) return;
+        a.state = "working";
+        setAgents(demo.snapshot());
+        a.state = "waiting";
+        a.idleMs = 0;
+        setAgents(demo.snapshot());
+      },
+    },
+  });
+}

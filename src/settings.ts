@@ -5,8 +5,15 @@
 
 export type BubbleStyle = "pixel" | "comic" | "dark" | "glass";
 export type Zone = "all" | "left" | "center" | "right";
+export type View = "dock" | "pets" | "both";
+export type DockPosition = "bottom-right" | "bottom-left" | "top-center" | "left" | "right" | "custom";
 
 export interface Settings {
+  // View: the dock, the classic pets walking on the taskbar, or both
+  view: View;
+  dockPosition: DockPosition;
+  /** Centre of the dragged pill, relative to the work area (logical px); used with "custom". */
+  dockOffset: { x: number; y: number } | null;
   // Pet
   theme: string; // a ThemeId from art.ts, or "mix" (one per session)
   colorMode: "auto" | "fixed";
@@ -43,6 +50,9 @@ export const PRESET_COLORS = [
 ];
 
 export const DEFAULTS: Settings = {
+  view: "dock",
+  dockPosition: "bottom-right",
+  dockOffset: null,
   theme: "classic",
   colorMode: "auto",
   color: "#d97757",

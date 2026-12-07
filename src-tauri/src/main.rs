@@ -1,9 +1,11 @@
 // Hide the console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dock;
 mod sessions;
 mod updates;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -38,8 +40,31 @@ fn save_settings(app: AppHandle, settings: serde_json::Value) -> Result<(), Stri
     }
     let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    apply_view(&app);
+    dock::place(&app);
     app.emit("settings", &settings).map_err(|e| e.to_string())
 }
+
+/// Set from the tray ("Mostrar / ocultar"): hides every window `view` shows.
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// `view` decides which windows are on screen: the dock, the pets or both.
+fn apply_view(app: &AppHandle) {
+    let settings = load_settings(app.clone());
+    let view = settings.get("view").and_then(|v| v.as_str()).unwrap_or("dock");
+    let hidden = HIDDEN.load(Ordering::Relaxed);
+    for (label, wanted) in [("pet", view != "dock"), ("dock", view != "pets")] {
+        if let Some(w) = app.get_webview_window(label) {
+            let show = wanted && !hidden;
+            if w.is_visible().unwrap_or(!show) != show {
+                let _ = if show { w.show() } else { w.hide() };
+            }
+        }
+    }
+}
+
+/// Windows that show agents (and get the tray's demo/dismiss events).
+const AGENT_WINDOWS: [&str; 2] = ["pet", "dock"];
 
 #[tauri::command]
 fn open_settings(app: AppHandle) {
@@ -50,8 +75,9 @@ fn open_settings(app: AppHandle) {
     }
 }
 
-/// The frontend calls this when the cursor enters/leaves a pet or bubble:
-/// the window ignores the mouse everywhere else so it never blocks your desktop.
+/// The frontend calls this when the cursor enters/leaves something visible (a
+/// pet, a bubble, the dock): the calling window ignores the mouse everywhere
+/// else so it never blocks your desktop.
 #[tauri::command]
 fn set_click_through(window: WebviewWindow, ignore: bool) {
     let _ = window.set_ignore_cursor_events(ignore);
@@ -87,6 +113,34 @@ fn place_window(win: &WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Polls the global cursor and sends it to `win` as a `cursor` event, in logical
+/// pixels relative to the window. `on_tick` runs every ~33 ms (re-placing the
+/// window now and then, following a drag…).
+fn track_cursor(win: WebviewWindow, on_tick: impl Fn(&WebviewWindow, u32) + Send + 'static) {
+    thread::spawn(move || {
+        let label = win.label().to_string();
+        let mut last = (f64::NAN, f64::NAN);
+        let mut tick: u32 = 0;
+        loop {
+            thread::sleep(Duration::from_millis(33));
+            tick = tick.wrapping_add(1);
+            on_tick(&win, tick);
+            let (Ok(c), Ok(pos), Ok(scale)) = (win.cursor_position(), win.outer_position(), win.scale_factor()) else {
+                continue;
+            };
+            let x = (c.x - pos.x as f64) / scale;
+            let y = (c.y - pos.y as f64) / scale;
+            if (x, y) != last {
+                last = (x, y);
+                if std::env::var("PET_DEBUG").is_ok() {
+                    eprintln!("[{label}] cursor raw=({:.0},{:.0}) win=({},{}) rel=({x:.0},{y:.0})", c.x, c.y, pos.x, pos.y);
+                }
+                let _ = win.emit_to(label.as_str(), "cursor", serde_json::json!({ "x": x, "y": y }));
+            }
+        }
+    });
+}
+
 fn main() {
     // `pet-in-windows --dump` prints what the pets would see and exits.
     if std::env::args().any(|a| a == "--dump") {
@@ -105,8 +159,11 @@ fn main() {
             open_settings,
             updates::update_status,
             updates::check_update,
-            updates::install_update
+            updates::install_update,
+            dock::dock_resize,
+            dock::dock_drag
         ])
+        .manage(dock::Dock::default())
         .on_window_event(|w, e| {
             // Closing the settings window just hides it.
             if let WindowEvent::CloseRequested { api, .. } = e {
@@ -122,6 +179,12 @@ fn main() {
                 .expect("window 'pet' is defined in tauri.conf.json");
             place_window(&win)?;
             win.set_ignore_cursor_events(true)?;
+            let dock_win = app
+                .get_webview_window("dock")
+                .expect("window 'dock' is defined in tauri.conf.json");
+            dock_win.set_ignore_cursor_events(true)?;
+            dock::place(app.handle());
+            apply_view(app.handle());
 
             // --- Tray icon -------------------------------------------------
             let settings = MenuItem::with_id(app, "settings", "Ajustes…", true, None::<&str>)?;
@@ -139,7 +202,9 @@ fn main() {
                     "quit" => app.exit(0),
                     "settings" => open_settings(app.clone()),
                     "demo" => {
-                        let _ = app.emit_to("pet", "toggle-demo", ());
+                        for label in AGENT_WINDOWS {
+                            let _ = app.emit_to(label, "toggle-demo", ());
+                        }
                     }
                     "update" => {
                         // Settings shows the progress and any error.
@@ -154,16 +219,13 @@ fn main() {
                         });
                     }
                     "dismiss" => {
-                        let _ = app.emit_to("pet", "dismiss-resting", ());
+                        for label in AGENT_WINDOWS {
+                            let _ = app.emit_to(label, "dismiss-resting", ());
+                        }
                     }
                     "toggle" => {
-                        if let Some(w) = app.get_webview_window("pet") {
-                            if w.is_visible().unwrap_or(true) {
-                                let _ = w.hide();
-                            } else {
-                                let _ = w.show();
-                            }
-                        }
+                        HIDDEN.fetch_xor(true, Ordering::Relaxed);
+                        apply_view(app);
                     }
                     _ => {}
                 })
@@ -181,39 +243,22 @@ fn main() {
                 let mut scanner = sessions::Scanner::new();
                 loop {
                     let agents = scanner.scan();
-                    let _ = handle.emit_to("pet", "agents", &agents);
+                    for label in AGENT_WINDOWS {
+                        let _ = handle.emit_to(label, "agents", &agents);
+                    }
                     thread::sleep(Duration::from_millis(1000));
                 }
             });
 
-            // --- Cursor tracking (the window is click-through, so the webview
-            // never sees mouse moves; we poll the global cursor instead) -------
-            let w = win.clone();
-            thread::spawn(move || {
-                let mut last = (f64::NAN, f64::NAN);
-                let mut tick: u32 = 0;
-                loop {
-                    thread::sleep(Duration::from_millis(33));
-                    tick = tick.wrapping_add(1);
-                    if tick % 90 == 0 {
-                        let _ = place_window(&w);
-                    }
-                    let (Ok(c), Ok(pos), Ok(scale)) =
-                        (w.cursor_position(), w.outer_position(), w.scale_factor())
-                    else {
-                        continue;
-                    };
-                    let x = (c.x - pos.x as f64) / scale;
-                    let y = (c.y - pos.y as f64) / scale;
-                    if (x, y) != last {
-                        last = (x, y);
-                        if std::env::var("PET_DEBUG").is_ok() {
-                            eprintln!("cursor raw=({:.0},{:.0}) win=({},{}) rel=({x:.0},{y:.0})", c.x, c.y, pos.x, pos.y);
-                        }
-                        let _ = w.emit_to("pet", "cursor", serde_json::json!({ "x": x, "y": y }));
-                    }
+            // --- Cursor tracking (the windows are click-through, so the
+            // webviews never see mouse moves; we poll the global cursor) -------
+            track_cursor(win, |w, tick| {
+                if tick % 90 == 0 {
+                    let _ = place_window(w);
                 }
             });
+            let handle = app.handle().clone();
+            track_cursor(dock_win, move |w, tick| dock::tick(&handle, w, tick));
 
             Ok(())
         })
