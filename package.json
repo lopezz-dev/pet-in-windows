@@ -8,6 +8,7 @@
     "build": "tsc && vite build",
     "tauri": "tauri",
     "icon": "node scripts/make-icon.mjs && tauri icon src-tauri/icons/source.png",
+    "installer-art": "node scripts/make-installer-art.mjs",
     "set-version": "node scripts/set-version.mjs"
   },
   "dependencies": {
