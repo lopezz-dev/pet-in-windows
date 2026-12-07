@@ -301,7 +301,9 @@ footer {
 .ghost:hover { border-color: var(--muted); }
 .ghost:disabled { opacity: 0.5; cursor: default; }
 .version { font-variant-numeric: tabular-nums; color: var(--accent); }
-#update-message.error { color: #ff7b86; }
+#update-message.error,
+#hooks-message.error { color: #ff7b86; }
+.help code { font-size: 11px; }
 .saved {
   color: var(--muted);
   font-size: 12px;
@@ -314,3 +316,4 @@ footer {
   .layout { grid-template-columns: 1fr; }
   .preview { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
 }
+.integration-help { margin: 8px 0 0; line-height: 1.5; }
