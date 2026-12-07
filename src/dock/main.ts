@@ -343,11 +343,35 @@ function report() {
   if (key === lastSize) return;
   lastSize = key;
   if (isTauri) {
+    // Growing: the new panel/notice would show clipped (and half-animated) in
+    // the old, smaller window for a frame or two. Keep it hidden until the
+    // window has its new size, then play the entrance from the start.
+    const grows = size.w > window.innerWidth + 1 || size.h > window.innerHeight + 1;
+    if (grows) $dock.classList.add("sizing");
+    const seq = ++resizeSeq;
     import("@tauri-apps/api/core").then(({ invoke }) =>
-      invoke<Anchor | null>("dock_resize", { w: size.w, h: size.h, pill: pillRect }).then((a) => a && setAnchor(a)),
+      invoke<Anchor | null>("dock_resize", { w: size.w, h: size.h, pill: pillRect })
+        .then((a) => a && setAnchor(a))
+        .finally(() => {
+          if (!grows || seq !== resizeSeq) return;
+          // One frame for Windows to apply the new bounds to the webview.
+          requestAnimationFrame(() => requestAnimationFrame(() => reveal(seq)));
+        }),
     );
   } else {
     simulatePlacement(size, pillRect);
+  }
+}
+
+let resizeSeq = 0;
+function reveal(seq: number) {
+  if (seq !== resizeSeq) return;
+  $dock.classList.remove("sizing");
+  for (const el of $stack.querySelectorAll<HTMLElement>(".panel, .notice, .row")) {
+    for (const anim of el.getAnimations()) {
+      anim.cancel();
+      anim.play();
+    }
   }
 }
 

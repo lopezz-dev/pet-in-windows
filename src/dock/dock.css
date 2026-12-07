@@ -156,6 +156,11 @@ button[aria-busy="true"] {
 }
 
 /* --- Motion --------------------------------------------------------------- */
+/* While the window grows to fit new content, show only the pill (see report()). */
+#dock.sizing .panel,
+#dock.sizing .notice {
+  visibility: hidden;
+}
 /* Panels and notices grow out of the pill: the origin is the side it sits on. */
 .ay-end .panel,
 .ay-end .notice {

@@ -139,15 +139,43 @@ pub fn place(app: &AppHandle) -> Option<Anchor> {
 
     let phys_size = PhysicalSize::new((size.0 * sf).round() as u32, (size.1 * sf).round() as u32);
     let phys_pos = PhysicalPosition::new(area.position.x + (x * sf).round() as i32, area.position.y + (y * sf).round() as i32);
-    // Grow and move together; order matters less than avoiding redundant calls.
-    if win.outer_size().ok() != Some(phys_size) {
-        let _ = win.set_size(phys_size);
-    }
-    if win.outer_position().ok() != Some(phys_pos) {
-        let _ = win.set_position(phys_pos);
+    if win.outer_size().ok() != Some(phys_size) || win.outer_position().ok() != Some(phys_pos) {
+        set_bounds(&win, phys_pos, phys_size);
     }
     let _ = win.set_always_on_top(true);
     Some(anchor)
+}
+
+/// Moves and resizes in one step. Tauri's `set_size` + `set_position` are two
+/// separate (asynchronous) SetWindowPos calls: in between, Windows painted the
+/// window with its new size at its old place, and since the content is
+/// anchored to the pill's corner, the dock jumped for a frame every time it
+/// expanded or folded.
+#[cfg(windows)]
+fn set_bounds(win: &WebviewWindow, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER};
+    let Ok(hwnd) = win.hwnd() else {
+        let _ = win.set_size(size);
+        let _ = win.set_position(pos);
+        return;
+    };
+    unsafe {
+        SetWindowPos(
+            hwnd.0 as _,
+            std::ptr::null_mut(),
+            pos.x,
+            pos.y,
+            size.width as i32,
+            size.height as i32,
+            SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn set_bounds(win: &WebviewWindow, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>) {
+    let _ = win.set_size(size);
+    let _ = win.set_position(pos);
 }
 
 /// The frontend reports its laid-out size (and where the pill is inside it).
