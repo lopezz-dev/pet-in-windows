@@ -167,7 +167,7 @@ const renderers = [
   segmented("zone", "zone"),
   range("scale", "scale", (v) => `x${v}`),
   range("speed", "speed", (v) => `${v}×`),
-  range("idleMinutes", "idleMinutes", (v) => `${v} min`),
+  range("idleMinutes", "idleMinutes", (v) => (v === 0 ? "Al momento" : `${v} min`)),
   range("maxPets", "maxPets", (v) => String(v)),
   toggle("hat", "hat"),
   toggle("bubbleDetail", "bubbleDetail"),

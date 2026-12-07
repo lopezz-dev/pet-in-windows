@@ -115,9 +115,10 @@ fn main() {
             // --- Tray icon -------------------------------------------------
             let settings = MenuItem::with_id(app, "settings", "Ajustes…", true, None::<&str>)?;
             let toggle = MenuItem::with_id(app, "toggle", "Mostrar / ocultar", true, None::<&str>)?;
+            let dismiss = MenuItem::with_id(app, "dismiss", "Despedir a las dormidas", true, None::<&str>)?;
             let demo = MenuItem::with_id(app, "demo", "Modo demo", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&settings, &toggle, &demo, &quit])?;
+            let menu = Menu::with_items(app, &[&settings, &toggle, &dismiss, &demo, &quit])?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().cloned().expect("bundle icon"))
                 .tooltip("Pet in Windows")
@@ -127,6 +128,9 @@ fn main() {
                     "settings" => open_settings(app.clone()),
                     "demo" => {
                         let _ = app.emit_to("pet", "toggle-demo", ());
+                    }
+                    "dismiss" => {
+                        let _ = app.emit_to("pet", "dismiss-resting", ());
                     }
                     "toggle" => {
                         if let Some(w) = app.get_webview_window("pet") {

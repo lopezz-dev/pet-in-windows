@@ -1,6 +1,7 @@
 import "./bubbles.css";
 import { GLYPH_HEART, GLYPH_STAR, GLYPH_Z, THEMES, drawAlert, drawGlyph, drawPet, drawTarget, drawThought, themeOf, themePalette, type Eyes, type Mouth, type Pose } from "./art";
 import { DEFAULTS, isTauri, loadSettings, onSettings, type Settings } from "./settings";
+import { chooseTarget, stepAside } from "./wander";
 
 // ---------------------------------------------------------------------------
 // Types shared with the Rust side (src-tauri/src/sessions.rs)
@@ -22,6 +23,7 @@ interface Agent {
   description: string;
   name: string;
   status: string;
+  entrypoint: string;
   idleMs: number;
 }
 
@@ -125,6 +127,14 @@ class Pet {
   note = "";
   happyUntil = 0;
   hovered = false;
+  /** Seconds the cursor has rested on the pet (hover needs intent, see updateHover). */
+  hoverT = 0;
+  /** Cursor close by: a resting pet turns see-through so you can see what's under it. */
+  near = false;
+  pinnedUntil = 0;
+  /** Where its slot is, and how far it moved away from it when asked to. */
+  baseHome = 0;
+  nudge = 0;
   leaving = false;
   alpha = 0;
   swing = 0;
@@ -156,6 +166,13 @@ class Pet {
   }
   get speed() {
     return S.speed;
+  }
+  /** Finished or asleep: it shouldn't get in your way. */
+  get resting() {
+    return this.agent.state === "waiting" || this.agent.state === "idle";
+  }
+  get space() {
+    return 16 * this.scale;
   }
 
   setAgent(next: Agent) {
@@ -194,8 +211,40 @@ class Pet {
   }
 
   pickTarget(range = this.range) {
-    const half = 12 * this.scale;
-    this.targetX = Math.max(half, Math.min(W - half, this.homeX + rand(-range, range)));
+    this.targetX = chooseTarget({
+      x: this.x,
+      dir: this.dir,
+      home: this.homeX,
+      range,
+      width: W,
+      half: 12 * this.scale,
+      // Subagents stick to their parent; main pets keep their distance.
+      others: this.agent.kind === "sub" ? [] : neighbours(this),
+      space: this.space,
+    });
+  }
+
+  /** Clicked while resting: it's probably sitting on something you need. */
+  moveAside() {
+    const target = stepAside({
+      x: this.x,
+      dir: this.dir,
+      home: this.homeX,
+      range: this.range,
+      width: W,
+      half: 12 * this.scale,
+      others: neighbours(this),
+      space: this.space,
+      cursor: cursor.x,
+    });
+    this.nudge = target - this.baseHome;
+    this.homeX = target;
+    this.mode = "walk";
+    this.hovered = false;
+    this.hoverT = -0.6; // don't grab the mouse again on the way out
+    this.pinned = false;
+    this.say("¡Perdona!", 1500);
+    this.hop(180);
   }
 
   update(dt: number, parent?: Pet) {
@@ -221,6 +270,8 @@ class Pet {
 
     this.blinkT -= dt;
     if (this.blinkT < -0.14) this.blinkT = rand(2, 5);
+
+    if (this.pinned && !this.hovered && performance.now() > this.pinnedUntil) this.pinned = false;
 
     // Hovering freezes the pet so you can read its bubble.
     if (this.hovered || this.pinned) return;
@@ -249,7 +300,9 @@ class Pet {
       case "thinking": {
         if (this.mode === "walk" && this.arrive(dt, 30)) {
           this.mode = "pause";
-          this.modeT = rand(1, 2.5);
+          this.modeT = rand(1.2, 3.5);
+        } else if (this.mode === "pause" && Math.random() < dt * 0.5) {
+          this.dir = this.dir === 1 ? -1 : 1; // looks around while it thinks
         } else if (this.mode !== "walk" && this.modeT <= 0) {
           this.mode = "walk";
           this.pickTarget(this.range * 0.7);
@@ -330,7 +383,8 @@ class Pet {
     const s = this.agent.state;
     const sc = this.scale;
     const still = this.hovered || this.pinned;
-    ctx.globalAlpha = Math.max(0, this.alpha) * (s === "idle" ? 0.65 : 1);
+    const ghost = this.near && this.resting && !this.hovered;
+    ctx.globalAlpha = Math.max(0, this.alpha) * (ghost ? 0.3 : s === "idle" ? 0.65 : 1);
 
     // Soft pixel shadow that shrinks while airborne.
     const shadowW = Math.round((18 - Math.min(this.lift / sc, 10)) * 0.9);
@@ -457,26 +511,37 @@ function esc(s: string) {
 // World: which agents get a pet, and where they live
 // ---------------------------------------------------------------------------
 const pets = new Map<string, Pet>();
+if (import.meta.env.DEV) Object.assign(window, { __pets: pets }); // for scripted checks
 let demo = !isTauri;
 let lastAgents: Agent[] = [];
-/** Last time each session was seen doing something. */
-const lastActive = new Map<string, number>();
+/** Sessions you sent away; they come back only if they start working again. */
+const dismissed = new Set<string>();
+
+/** Where the other main pets are and where they're heading. */
+function neighbours(self: Pet) {
+  const out: number[] = [];
+  for (const p of pets.values()) {
+    if (p === self || p.leaving || p.agent.kind !== "main") continue;
+    out.push(p.x, p.targetX);
+  }
+  return out;
+}
 
 const ACTIVE: AgentState[] = ["working", "thinking", "attention"];
 const PRIORITY: Record<AgentState, number> = { attention: 0, working: 1, thinking: 1, waiting: 2, idle: 3 };
 
 function visible(list: Agent[]) {
-  const now = Date.now();
-  for (const a of list) if (ACTIVE.includes(a.state)) lastActive.set(a.id, now);
-  const keepFor = S.idleMinutes * 60_000;
+  for (const a of list) if (ACTIVE.includes(a.state)) dismissed.delete(a.id);
+  // 0 min = leave right after the celebration.
+  const keepFor = Math.max(12_000, S.idleMinutes * 60_000);
   const mains = list
-    .filter((a) => a.kind === "main")
+    .filter((a) => a.kind === "main" && !dismissed.has(a.id))
     .filter((a) => {
       if (ACTIVE.includes(a.state) || S.showAllOpen) return true;
-      const seen = lastActive.get(a.id);
-      if (seen !== undefined) return now - seen < keepFor;
-      // Fallback mode (old Claude Code, no registry): use transcript age.
-      return !a.status && a.idleMs < keepFor;
+      // idleMs is measured by the Rust side (transcript age / registry status
+      // time), so it survives restarts of this app and covers the desktop app's
+      // long-lived idle processes too.
+      return a.idleMs < keepFor;
     })
     .sort((a, b) => PRIORITY[a.state] - PRIORITY[b.state] || a.idleMs - b.idleMs)
     .slice(0, Math.max(1, S.maxPets));
@@ -514,7 +579,8 @@ function setAgents(input: Agent[]) {
     } else {
       pet.setAgent(a);
     }
-    pet.homeX = home;
+    pet.baseHome = home;
+    pet.homeX = Math.max(0, Math.min(W, home + pet.nudge));
     pet.range = Math.max(30, Math.min(170, slot * 0.6));
   });
   for (const a of list.filter((a) => a.kind === "sub")) {
@@ -565,7 +631,14 @@ type Rect = { x: number; y: number; w: number; h: number };
 const inRect = (p: { x: number; y: number }, r: Rect, pad = 0) =>
   p.x >= r.x - pad && p.x <= r.x + r.w + pad && p.y >= r.y - pad && p.y <= r.y + r.h + pad;
 
-function updateHover() {
+// The window only stops being click-through while the cursor is *on* a pet
+// (or its bubble), and only after resting there a moment: moving the mouse
+// across a pet to reach a button underneath must not hit the pet.
+// Before, a pinned bubble made the whole strip above the taskbar swallow
+// clicks until you found the pet again (which felt like a frozen desktop).
+const HOVER_INTENT = { active: 0.25, resting: 0.6 };
+
+function updateHover(dt: number) {
   let any = false;
   let taken = false;
   for (const pet of [...pets.values()].reverse()) {
@@ -579,11 +652,23 @@ function updateHover() {
       }
     }
     if (over) taken = true;
-    if (over && !pet.hovered) pet.dir = cursor.x > pet.x ? 1 : -1;
-    pet.hovered = over;
-    any ||= over || pet.pinned;
+    pet.near = !pet.leaving && inRect(cursor, pet.box, 20);
+    pet.hoverT = over ? pet.hoverT + dt : Math.min(0, pet.hoverT + dt);
+    const engaged = over && (pet.hovered || pet.hoverT >= (pet.resting ? HOVER_INTENT.resting : HOVER_INTENT.active));
+    if (engaged && !pet.hovered) pet.dir = cursor.x > pet.x ? 1 : -1;
+    pet.hovered = engaged;
+    any ||= engaged;
   }
   setClickThrough(!any);
+}
+
+function dismiss(pet: Pet) {
+  if (pet.agent.state === "attention") return; // it needs you: don't hide that
+  dismissed.add(pet.agent.id);
+  pet.say("¡Hasta luego!", 1500);
+  for (const p of pets.values()) if (p.agent.parentId === pet.agent.id) dismissed.add(p.agent.id);
+  pet.pinned = false;
+  setAgents(lastAgents);
 }
 
 function petAt(e: MouseEvent) {
@@ -593,11 +678,20 @@ function petAt(e: MouseEvent) {
 }
 
 canvas.addEventListener("mousedown", (e) => {
-  if (e.button !== 0) return;
   const pet = petAt(e);
-  if (pet) {
-    pet.hop();
-    pet.pinned = !pet.pinned;
+  if (!pet) return;
+  if (e.button === 1) {
+    // Middle click: "thanks, you can go".
+    e.preventDefault();
+    dismiss(pet);
+  } else if (e.button === 0) {
+    if (pet.resting && !pet.pinned) {
+      pet.moveAside();
+    } else {
+      pet.hop();
+      pet.pinned = !pet.pinned;
+      pet.pinnedUntil = performance.now() + 30_000;
+    }
   }
 });
 canvas.addEventListener("contextmenu", async (e) => {
@@ -623,7 +717,7 @@ if (!isTauri) {
 // ---------------------------------------------------------------------------
 function mk(id: string, name: string, project: string, state: AgentState, activity: string): Agent {
   return {
-    id, parentId: null, kind: "main", project, cwd: "", branch: "main", state, activity, name, status: "busy",
+    id, parentId: null, kind: "main", project, cwd: "", branch: "main", state, activity, name, status: "busy", entrypoint: "cli",
     lastText: "He terminado la refactorización y los tests pasan. ¿Quieres que lo suba?",
     lastPrompt: "Refactoriza el lector de sesiones y añade tests", agentType: "", description: "", idleMs: 0,
   };
@@ -667,6 +761,9 @@ if (isTauri) {
   await listen<{ x: number; y: number }>("cursor", (e) => {
     cursor = e.payload;
   });
+  await listen("dismiss-resting", () => {
+    for (const pet of [...pets.values()]) if (pet.resting && !pet.leaving) dismiss(pet);
+  });
   await listen("toggle-demo", () => {
     demo = !demo;
     if (demo) setAgents(DEMO.map((a) => ({ ...a })));
@@ -684,7 +781,7 @@ function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
   ctx.clearRect(0, 0, W, H);
-  updateHover();
+  updateHover(dt);
   for (const [id, pet] of pets) {
     const parent = pet.agent.parentId ? pets.get(pet.agent.parentId) : undefined;
     pet.update(dt, parent);

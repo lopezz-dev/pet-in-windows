@@ -52,7 +52,10 @@ pub struct Agent {
     pub name: String,
     /// Raw registry status (`busy`, `idle`, …), empty in fallback mode.
     pub status: String,
-    /// Time since the transcript was last written.
+    /// Where the session runs (`cli`, `claude-desktop`, `remote`…), empty if unknown.
+    pub entrypoint: String,
+    /// Time since the session last did anything: the transcript's age, or since
+    /// the registry says it went idle, whichever is longer.
     pub idle_ms: u64,
 }
 
@@ -61,8 +64,11 @@ struct Live {
     session_id: String,
     name: String,
     status: String,
+    entrypoint: String,
     /// When this `claude` process started (ms since epoch).
     started_at: u64,
+    /// When `status` last changed (ms since epoch), 0 if unknown.
+    status_updated_at: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -125,6 +131,7 @@ impl Scanner {
     /// Registry mode: exactly the sessions whose `claude` process is running.
     fn scan_live(&mut self, live: &[Live], seen: &mut Vec<PathBuf>) -> Vec<Agent> {
         let now = SystemTime::now();
+        let now_ms = now.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
         let mut agents = Vec::new();
         for l in live {
             let path = self.find_transcript(&l.session_id);
@@ -146,6 +153,13 @@ impl Scanner {
             let mut a = build_agent(&l.session_id, None, "main", &facts, age, &project_dir);
             a.name = l.name.clone();
             a.status = l.status.clone();
+            a.entrypoint = l.entrypoint.clone();
+            // A conversation that just reopened (desktop app) has an old transcript;
+            // one that went idle long ago may still get a stray write. Either way the
+            // longer of the two is how long it has really been resting.
+            if l.status != "busy" && l.status_updated_at > 0 {
+                a.idle_ms = a.idle_ms.max(now_ms.saturating_sub(l.status_updated_at));
+            }
             a.state = match l.status.as_str() {
                 _ if resumed_only => "waiting",
                 // The process says it's working: trust it over transcript guesses.
@@ -334,6 +348,7 @@ fn build_agent(
         description: String::new(),
         name: String::new(),
         status: String::new(),
+        entrypoint: String::new(),
         idle_ms: age.as_millis() as u64,
     }
 }
@@ -496,20 +511,41 @@ fn read_registry(claude: &Path) -> Option<Vec<Live>> {
         let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let Some(pid) = v.get("pid").and_then(Value::as_u64) else { continue };
         let session_id = s("sessionId");
-        if session_id.is_empty() || !pid_alive(pid as u32) {
-            continue; // stale file from a crashed process
-        }
         let started_at = v.get("startedAt").and_then(Value::as_u64).unwrap_or(0);
-        out.push(Live { session_id, name: s("name"), status: s("status"), started_at });
+        // A crashed process leaves its file behind, and Windows hands its PID to
+        // the next process that starts: then the file looks alive forever. That
+        // was one source of pets that never went away.
+        if session_id.is_empty() || !pid_alive(pid as u32, started_at, &s("procStart")) {
+            continue;
+        }
+        let status_updated_at = v.get("statusUpdatedAt").and_then(Value::as_u64).unwrap_or(0);
+        out.push(Live {
+            session_id,
+            name: s("name"),
+            status: s("status"),
+            entrypoint: s("entrypoint"),
+            started_at,
+            status_updated_at,
+        });
     }
     Some(out)
 }
 
+/// A process created this long after the registry file says its session
+/// started is not that session: the PID was reused.
+#[cfg(any(windows, test))]
+const PID_REUSE_SLACK_MS: u64 = 5_000;
+
+#[cfg(any(windows, test))]
+fn pid_reused(created_ms: u64, started_at: u64) -> bool {
+    started_at > 0 && created_ms > started_at + PID_REUSE_SLACK_MS
+}
+
 #[cfg(windows)]
-fn pid_alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+fn pid_alive(pid: u32, started_at: u64, _proc_start: &str) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -517,15 +553,41 @@ fn pid_alive(pid: u32) -> bool {
             return false;
         }
         let mut code = 0u32;
-        let ok = GetExitCodeProcess(h, &mut code);
+        let alive = GetExitCodeProcess(h, &mut code) != 0 && code == STILL_ACTIVE as u32;
+        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        let have_times = GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) != 0;
         CloseHandle(h);
-        ok != 0 && code == STILL_ACTIVE as u32
+        if !alive {
+            return false;
+        }
+        if !have_times {
+            return true;
+        }
+        // FILETIME: 100 ns ticks since 1601-01-01.
+        let ticks = ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64;
+        let created_ms = ticks.saturating_sub(116_444_736_000_000_000) / 10_000;
+        !pid_reused(created_ms, started_at)
     }
 }
 
-#[cfg(not(windows))]
-fn pid_alive(pid: u32) -> bool {
-    Path::new(&format!("/proc/{pid}")).exists() || cfg!(target_os = "macos")
+#[cfg(target_os = "linux")]
+fn pid_alive(pid: u32, _started_at: u64, proc_start: &str) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
+    // Claude Code stores the process start time (field 22 of /proc/<pid>/stat).
+    proc_start.is_empty() || linux_start_time(&stat) == Some(proc_start)
+}
+
+/// Field 22 (`starttime`) of /proc/<pid>/stat. The command name (field 2) can
+/// hold spaces and parentheses, so count from the last `)`.
+#[cfg(any(target_os = "linux", test))]
+fn linux_start_time(stat: &str) -> Option<&str> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn pid_alive(_pid: u32, _started_at: u64, _proc_start: &str) -> bool {
+    true
 }
 
 fn claude_dir() -> PathBuf {
@@ -553,5 +615,31 @@ fn clip(s: &str, max: usize) -> String {
         let mut out: String = one_line.chars().take(max - 1).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reused_pid_is_detected() {
+        let started = 1_796_643_358_701;
+        assert!(!pid_reused(started - 1_500, started), "process started just before its file");
+        assert!(!pid_reused(started + 2_000, started), "small clock skew is fine");
+        assert!(pid_reused(started + 60_000, started), "a newer process got the PID");
+        assert!(!pid_reused(started + 60_000, 0), "no startedAt: can't tell");
+    }
+
+    #[test]
+    fn linux_start_time_survives_odd_names() {
+        let stat = "129 (my (weird) proc) S 1 129 129 0 -1 4194304 1 2 3 4 5 6 7 8 20 0 10 0 107 5911302144";
+        assert_eq!(linux_start_time(stat), Some("107"));
+    }
+
+    #[test]
+    fn project_names() {
+        assert_eq!(project_name(r"C:\dev\pet-in-windows").as_deref(), Some("pet-in-windows"));
+        assert_eq!(project_name("/home/a/app/.claude/worktrees/brave-fox").as_deref(), Some("app"));
     }
 }

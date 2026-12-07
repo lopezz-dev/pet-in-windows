@@ -12,8 +12,18 @@ cosa (o juegas).
 | Necesita tu permiso | Salta con una `!` roja y un bocadillo «¡Te necesito!» |
 | Subagente en marcha | Una mascota pequeña que sigue a su madre |
 
-Pasa el ratón por encima de una mascota para ver el proyecto, la rama, qué está haciendo y la
-última tarea o respuesta. Clic: fija el bocadillo. Clic derecho: abre los ajustes.
+Deja el ratón quieto un momento sobre una mascota para ver el proyecto, la rama, qué está haciendo y la
+última tarea o respuesta (si solo pasas por encima, los clics siguen llegando a lo que hay debajo).
+
+| Gesto | Qué pasa |
+| --- | --- |
+| Clic en una mascota activa | Fija el bocadillo (30 s, o hasta otro clic) |
+| Clic en una dormida | Se aparta a un hueco libre, por si estaba encima de un botón |
+| Clic central | La despides: se va hasta que esa conversación vuelva a trabajar |
+| Clic derecho | Abre los ajustes |
+| Bandeja → **Despedir a las dormidas** | Se van todas las que ya terminaron |
+
+Las dormidas se vuelven transparentes cuando el ratón se acerca, para que veas lo que tapan.
 La bombilla de las antenas (o la linterna del casco) también indica el estado por color. Fuera de las mascotas la ventana
 deja pasar los clics, así que no estorba.
 
@@ -61,8 +71,12 @@ Las temáticas son código, no imágenes: `src/art.ts` → `THEMES` más su ador
   `busy`/`idle`. Los detalles (herramienta en curso, tarea, última respuesta) salen de los transcripts,
   `~/.claude/projects/<proyecto>/<sesión>.jsonl`, y los subagentes de `<sesión>/subagents/`.
   Si usas `CLAUDE_CONFIG_DIR`, se respeta.
-- **Qué mascotas se ven.** Por defecto, solo las conversaciones que están trabajando, más las que terminan
-  mientras la app las vigila (durante 15 min, configurable). La app de escritorio mantiene vivos procesos
+- **Qué mascotas se ven.** Por defecto, solo las conversaciones que están trabajando, más las que terminaron
+  hace poco (5 min, configurable; «Al momento» las despide tras celebrarlo). El tiempo se cuenta desde la
+  última escritura de la conversación o desde que el registro la marcó `idle`, lo que sea mayor, así que
+  sobrevive a reinicios de la app.
+- **Procesos muertos.** Si Claude Code se cuelga, deja su `sessions/<pid>.json`, y Windows puede dar ese PID a
+  otro programa. Por eso se comprueba que el proceso con ese PID arrancó antes que la sesión; si no, se ignora. La app de escritorio mantiene vivos procesos
   `idle` de muchas conversaciones antiguas, y esas no aparecen salvo que actives «Mostrar todas las
   conversaciones abiertas».
 - Abrir una conversación en la app de escritorio levanta un proceso que sale `busy` un momento. Solo cuenta
