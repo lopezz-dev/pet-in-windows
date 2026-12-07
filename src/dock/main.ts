@@ -392,7 +392,10 @@ function report() {
       invoke<Anchor | null>("dock_resize", { w: size.w, h: size.h, pill: pillRect })
         .then((a) => a && setAnchor(a))
         .finally(() => {
-          if (!grows || seq !== resizeSeq) return;
+          // Only the latest report decides, and it always clears "sizing" if
+          // an earlier one set it: a growing report overtaken by one that
+          // doesn't grow used to leave the whole dock hidden for good.
+          if (seq !== resizeSeq || !$dock.classList.contains("sizing")) return;
           // One frame for Windows to apply the new bounds to the webview.
           requestAnimationFrame(() => requestAnimationFrame(() => reveal(seq)));
         }),
