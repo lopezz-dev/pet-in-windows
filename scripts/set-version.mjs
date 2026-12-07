@@ -19,9 +19,9 @@ const json = (p, edit) => {
 };
 const text = (p, re, to) => {
   const before = readFileSync(file(p), "utf8");
-  const after = before.replace(re, to);
-  if (after === before) throw new Error(`No encuentro la versión en ${p}`);
-  writeFileSync(file(p), after);
+  // Found, not "changed": running it twice with the same version is fine.
+  if (!re.test(before)) throw new Error(`No encuentro la versión en ${p}`);
+  writeFileSync(file(p), before.replace(re, to));
 };
 
 json("package.json", (d) => (d.version = v));
@@ -32,6 +32,7 @@ json("package-lock.json", (d) => {
 json("src-tauri/tauri.conf.json", (d) => (d.version = v));
 // Only the [package] version (the first one in the file).
 text("src-tauri/Cargo.toml", /^version = "[^"]*"/m, `version = "${v}"`);
-text("src-tauri/Cargo.lock", /(name = "pet-in-windows"\nversion = )"[^"]*"/, `$1"${v}"`);
+// \r?\n: with core.autocrlf the checkout on Windows has CRLF line endings.
+text("src-tauri/Cargo.lock", /(name = "pet-in-windows"\r?\nversion = )"[^"]*"/, `$1"${v}"`);
 
 console.log(`Versión ${v} escrita. Ahora:\n  git commit -am "chore: v${v}" && git tag v${v} && git push origin HEAD v${v}`);

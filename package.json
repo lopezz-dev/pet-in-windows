@@ -1,13 +1,14 @@
 {
   "name": "pet-in-windows",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "tauri": "tauri",
     "icon": "node scripts/make-icon.mjs && tauri icon src-tauri/icons/source.png",
+    "installer-art": "node scripts/make-installer-art.mjs",
     "set-version": "node scripts/set-version.mjs"
   },
   "dependencies": {
