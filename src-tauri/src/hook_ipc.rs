@@ -12,7 +12,7 @@
 //! token is wrong or nobody answers in time, it exits 0 without printing, which
 //! means "no decision" to Claude Code.
 
-use crate::hooks::{self, Hub, Kind, Reply};
+use crate::hooks::{self, Hub, Reply};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -149,7 +149,7 @@ fn handle(
 fn dispatch(ev: &hooks::Event, hub: &Mutex<Hub>, wake: &Sender<()>, can_wait: &(dyn Fn() -> bool + Send + Sync)) -> Reply {
     // Permission answers only for Claude Code (its output format is the one we know).
     let claude = matches!(ev.source, "claude-code" | "claude-desktop");
-    let answerable = claude && (ev.kind == Kind::Permission || ev.single_question().is_some());
+    let answerable = claude && ev.dock_can_answer();
     if !(answerable && can_wait()) {
         if let Ok(mut h) = hub.lock() {
             h.apply(ev, now_ms());

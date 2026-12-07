@@ -7,13 +7,13 @@
 // the placement is simulated over the page (npm run dev → /dock.html).
 import "./dock.css";
 import { THEMES, themeOf } from "../art";
-import { HEAD_H, HEAD_W, REACT_TIME, STATE_COLORS, drawHead } from "../heads";
+import { DEAD_COLOR, HEAD_H, HEAD_W, REACT_TIME, STATE_COLORS, drawHead } from "../heads";
 import { DEFAULTS, applyAppearance, isTauri, loadSettings, nextAppearance, onSettings, saveSettings, type Appearance, type Settings } from "../settings";
 import { Demo } from "./demo";
 import { anchorFor, placeRect, type Anchor, type Rect } from "./layout";
 import { morph } from "./morph";
 import { icon } from "../icons";
-import { sourceOf, type Agent, type AgentState, type Source } from "./types";
+import { sourceOf, type Agent, type AgentState, type Question, type Source } from "./types";
 
 let S: Settings = await loadSettings();
 applyAppearance(S.appearance);
@@ -74,10 +74,19 @@ function originLabel(a: Agent) {
 
 const needsYou = (a: Agent) => a.state === "attention" || !!a.pending;
 const resting = (a: Agent) => !needsYou(a) && (a.state === "waiting" || a.state === "idle");
-const dotColor = (a: Agent) => (a.pending?.kind === "question" ? QUESTION_COLOR : needsYou(a) ? STATE_COLOR.attention : STATE_COLOR[a.state]);
+/** The last turn died (out of usage, API error) and nothing is asked: a skull. */
+const dead = (a: Agent) => !!a.failure && !needsYou(a) && (a.state === "waiting" || a.state === "idle");
+const dotColor = (a: Agent) =>
+  a.pending?.kind === "question" ? QUESTION_COLOR : needsYou(a) ? STATE_COLOR.attention : dead(a) ? DEAD_COLOR : STATE_COLOR[a.state];
 
 function statusOf(a: Agent): [string, string] {
-  if (a.pending?.kind === "question") return ["Te pregunta", a.pending.summary];
+  if (dead(a)) {
+    // "You've hit your 5-hour limit · resets 4pm (Europe/Madrid)" → "Vuelve a las 4pm (…)".
+    const resets = /resets\s+(?:at\s+)?(.+)$/i.exec(a.lastText)?.[1];
+    if (a.failure === "rate_limit") return ["Sin uso", resets ? `Vuelve a las ${resets}` : a.lastText];
+    return ["Error de la API", a.lastText];
+  }
+  if (a.pending?.kind === "question") return ["Te pregunta", currentQuestion(a).q?.question ?? a.pending.summary];
   if (a.pending) return ["Necesita permiso", [a.pending.tool, a.pending.summary].filter(Boolean).join(" ")];
   switch (a.state) {
     case "attention":
@@ -163,14 +172,16 @@ function setAgents(next: Agent[]) {
   for (const a of next) {
     if (a.kind !== "main") continue;
     const prev = prevState.get(a.id);
-    if (prev && prev !== a.state && a.state === "waiting" && (prev === "working" || prev === "thinking") && S.celebrate) {
+    // Dying isn't finishing: no confetti, no hop, no "Terminado" notice.
+    const finished = !!prev && prev !== a.state && a.state === "waiting" && (prev === "working" || prev === "thinking") && !a.failure;
+    if (finished && S.celebrate) {
       doneUntil.set(a.id, performance.now() + 6000);
       celebrateSoon.add(a.id);
       setTimeout(render, 6050);
     }
     if (a.state !== "waiting") doneUntil.delete(a.id);
     // Heads react to the moments that matter: finishing and needing you.
-    if (prev && prev !== a.state && a.state === "waiting" && (prev === "working" || prev === "thinking")) reactions.set(a.id, { kind: "done", at: performance.now() });
+    if (finished) reactions.set(a.id, { kind: "done", at: performance.now() });
     const need = needsYou(a);
     if (need && prevNeed.get(a.id) === false) reactions.set(a.id, { kind: "alert", at: performance.now() });
     prevNeed.set(a.id, need);
@@ -180,6 +191,7 @@ function setAgents(next: Agent[]) {
   const live = new Set(next.map((a) => (a.pending ? `${a.id}|${a.pending.requestId}` : a.state === "attention" ? `${a.id}|attention` : "")));
   for (const k of hiddenNotices) if (!k.endsWith("|done") && !live.has(k)) hiddenNotices.delete(k);
   for (const id of answered) if (!next.some((a) => a.pending?.requestId === id)) answered.delete(id);
+  for (const id of steps.keys()) if (!next.some((a) => a.pending?.requestId === id)) steps.delete(id);
   render();
 }
 
@@ -207,10 +219,32 @@ function permissionButtons(a: Agent) {
   return btn("Permitir", "allow", a.id, "primary", "", b) + btn("Siempre", "always", a.id, "", "", b) + btn("Denegar", "deny", a.id, "danger", "", b);
 }
 
+/** Answers picked so far for a multi-question request (request id → answers). */
+const steps = new Map<string, string[]>();
+
+function questionsOf(a: Agent): Question[] {
+  const p = a.pending;
+  if (!p) return [];
+  if (p.questions?.length) return p.questions;
+  return [{ question: p.summary, header: "", options: p.options }];
+}
+
+/** The question on screen: the first one not answered yet. */
+function currentQuestion(a: Agent) {
+  const qs = questionsOf(a);
+  const i = Math.min(steps.get(a.pending?.requestId ?? "")?.length ?? 0, Math.max(0, qs.length - 1));
+  return { q: qs[i], i, n: qs.length };
+}
+
 function questionButtons(a: Agent) {
-  const opts = a.pending?.options ?? [];
+  const { q, i, n } = currentQuestion(a);
+  // Empty options: multiple choice, or the dock already gave it back. The app has it.
+  const live = !!a.pending?.options.length && !!q?.options.length;
+  if (!live) return btn("Responder en la app", "open", a.id, "primary");
   const b = isSending(a);
-  return opts.map((o, i) => btn(o, "answer", a.id, i === 0 ? "primary" : "", o, b)).join("") + btn("Responder en la app", "open", a.id);
+  const step = n > 1 ? `<span class="step">${i + 1} de ${n}</span>` : "";
+  const back = i > 0 ? btn("Atrás", "back", a.id, "", "", b) : "";
+  return step + q.options.map((o, k) => btn(o, "answer", a.id, k === 0 ? "primary" : "", o, b)).join("") + back + btn("Responder en la app", "open", a.id);
 }
 
 /** Requests and finished ones always show their buttons (as in the mockups);
@@ -256,7 +290,7 @@ function noticeCard(n: Notice) {
   if (n.kind === "question") {
     return `<article class="notice question" data-notice="${esc(n.key)}">${close}
       <header>${avatar(QUESTION_COLOR)}<div><span class="kicker" style="--c:${QUESTION_COLOR}">Te hace una pregunta · ${esc(originLabel(a))}</span><span class="ntitle">${title}</span></div></header>
-      <p class="text">${esc(a.pending?.summary ?? "")}</p>
+      <p class="text">${esc(currentQuestion(a).q?.question ?? a.pending?.summary ?? "")}</p>
       <div class="actions">${questionButtons(a)}${noteFor(a.id)}</div>
     </article>`;
   }
@@ -466,7 +500,7 @@ function drawHeads(now: number) {
     const r = a ? reactions.get(a.id) : undefined;
     const react = r ? { kind: r.kind, age: (now - r.at) / 1000 } : null;
     if (r && react && react.age > REACT_TIME[r.kind]) reactions.delete(a!.id);
-    drawHead(c, { theme: a ? themeFor(a) : themeOf(S.theme === "mix" ? "classic" : S.theme), color: a ? colorFor(a) : S.colorMode === "fixed" ? S.color : "#8d8d99", state, scale: sc, x: 0, y: 0, t: t + (a ? hash(a.id) % 7 : 0), react });
+    drawHead(c, { theme: a ? themeFor(a) : themeOf(S.theme === "mix" ? "classic" : S.theme), color: a ? colorFor(a) : S.colorMode === "fixed" ? S.color : "#8d8d99", state, scale: sc, x: 0, y: 0, t: t + (a ? hash(a.id) % 7 : 0), react, dead: !!a && dead(a) });
   }
 }
 
@@ -650,7 +684,9 @@ async function call(cmd: string, args: Record<string, unknown>, id: string) {
     return true;
   } catch (err) {
     console.warn(`${cmd}:`, err);
-    say(id, "Disponible pronto");
+    // Missing command (older backend) vs. the backend's own reason.
+    const msg = String(err);
+    say(id, /not found|unknown command/i.test(msg) ? "Disponible pronto" : msg);
     return false;
   }
 }
@@ -704,6 +740,11 @@ $stack.addEventListener("click", async (e) => {
       else call("dismiss_session", { id }, id); // also hidden locally, like the pets
       return render();
     }
+    case "back": {
+      const req = a?.pending?.requestId;
+      if (req) steps.set(req, (steps.get(req) ?? []).slice(0, -1));
+      return render();
+    }
     case "allow":
     case "always":
     case "deny":
@@ -711,6 +752,12 @@ $stack.addEventListener("click", async (e) => {
       const req = a?.pending?.requestId;
       if (!a || !req) return;
       const answer = act === "answer" ? (b.dataset.arg ?? "") : act;
+      // Several questions: collect one answer per question, send them together.
+      const answers = [...(steps.get(req) ?? []), answer];
+      if (act === "answer" && answers.length < questionsOf(a).length) {
+        steps.set(req, answers);
+        return render();
+      }
       if (demo) {
         demo.answer(req, answer);
         answered.add(req);
@@ -719,9 +766,10 @@ $stack.addEventListener("click", async (e) => {
       if (sending.has(req)) return;
       sending.add(req);
       render();
-      const ok = act === "answer" ? await call("answer_question", { requestId: req, answer }, id) : await call("respond_permission", { requestId: req, decision: act }, id);
+      const ok = act === "answer" ? await call("answer_question", { requestId: req, answers }, id) : await call("respond_permission", { requestId: req, decision: act }, id);
       sending.delete(req);
       if (ok) answered.add(req);
+      steps.delete(req);
       render();
       return;
     }

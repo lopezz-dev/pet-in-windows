@@ -112,8 +112,9 @@ fn respond_permission(ctx: State<HookCtx>, request_id: String, decision: String)
 }
 
 #[tauri::command]
-fn answer_question(ctx: State<HookCtx>, request_id: String, answer: String) -> Result<(), String> {
-    let res = ctx.hub.lock().map_err(|e| e.to_string())?.answer_question(&request_id, &answer);
+/// `answers`: one per question of the AskUserQuestion call, in order.
+fn answer_question(ctx: State<HookCtx>, request_id: String, answers: Vec<String>) -> Result<(), String> {
+    let res = ctx.hub.lock().map_err(|e| e.to_string())?.answer_question(&request_id, &answers);
     let _ = ctx.wake.send(());
     res
 }

@@ -61,6 +61,9 @@ pub struct Agent {
     pub source: &'static str,
     /// A question or permission prompt the dock can answer (filled from hooks).
     pub pending: Option<Pending>,
+    /// Why the last turn died, if it did: `rate_limit` (out of usage) or another
+    /// API error. Empty otherwise. The text is in `last_text`.
+    pub failure: String,
 }
 
 /// Something the agent is waiting on that the dock can answer.
@@ -71,6 +74,17 @@ pub struct Pending {
     pub request_id: String,
     pub tool: String,
     pub summary: String,
+    /// The first question's options (empty: the dock can't answer it, only tell).
+    pub options: Vec<String>,
+    /// Every question of an AskUserQuestion call, asked one after another.
+    pub questions: Vec<Question>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Question {
+    pub question: String,
+    pub header: String,
     pub options: Vec<String>,
 }
 
@@ -119,7 +133,11 @@ struct Facts {
     last_text: String,
     activity: String,
     pending_tool: String,
+    /// The waiting tool call's id and input (to tell what an AskUserQuestion asks).
+    pending_id: String,
+    pending_input: Value,
     last: Last,
+    failure: String,
 }
 
 struct Cached {
@@ -205,6 +223,7 @@ impl Scanner {
                 s if ["wait", "permission", "input", "block"].iter().any(|k| s.contains(k)) => "attention",
                 _ => a.state,
             };
+            a.pending = if a.state == "attention" { question_pending(&facts) } else { None };
             if !project_dir.as_os_str().is_empty() {
                 self.subagents(&project_dir, &l.session_id, &a.project, now, seen, &mut agents);
             }
@@ -378,8 +397,28 @@ fn build_agent(
         entrypoint: String::new(),
         idle_ms: age.as_millis() as u64,
         source: "claude-code",
-        pending: None,
+        pending: if state == "attention" { question_pending(f) } else { None },
+        failure: f.failure.clone(),
     }
+}
+
+/// Waiting on an AskUserQuestion (seen in the transcript, without hooks): a
+/// question the dock can tell but not answer. Keyed by the tool call, so a
+/// notice the user hid stays hidden while the same question waits.
+fn question_pending(f: &Facts) -> Option<Pending> {
+    if f.last != Last::AssistantTool || f.pending_tool != "AskUserQuestion" {
+        return None;
+    }
+    let questions = crate::hooks::questions_of(&f.pending_input);
+    let first = questions.first()?;
+    Some(Pending {
+        kind: "question",
+        request_id: if f.pending_id.is_empty() { "transcript".into() } else { f.pending_id.clone() },
+        tool: f.pending_tool.clone(),
+        summary: clip(&first.question, 200),
+        options: Vec::new(),
+        questions,
+    })
 }
 
 /// Reads the end of a transcript and replays it to find out where it stands.
@@ -444,6 +483,17 @@ fn apply(f: &mut Facts, v: &Value) {
             }
         }
         "assistant" => {
+            // Out of usage (or another API error): Claude Code writes a synthetic
+            // message, "You've hit your 5-hour limit · resets 4pm", and the turn ends.
+            if v.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true) {
+                f.failure = s("error").filter(|e| !e.is_empty()).unwrap_or("api_error").to_string();
+                if let Some(t) = v.pointer("/message/content/0/text").and_then(Value::as_str) {
+                    f.last_text = clip(t, 200);
+                }
+                f.last = Last::Stopped;
+                return;
+            }
+            f.failure.clear();
             let stop = v.pointer("/message/stop_reason").and_then(Value::as_str);
             let Some(Value::Array(blocks)) = v.pointer("/message/content") else { return };
             let Some(last) = blocks.last() else { return };
@@ -452,6 +502,8 @@ fn apply(f: &mut Facts, v: &Value) {
                     let name = last.get("name").and_then(Value::as_str).unwrap_or("tool");
                     let input = last.get("input").cloned().unwrap_or(Value::Null);
                     f.pending_tool = name.to_string();
+                    f.pending_id = last.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                    f.pending_input = input.clone();
                     f.activity = describe(name, &input);
                     f.last = Last::AssistantTool;
                 }
@@ -476,6 +528,7 @@ fn user_text(f: &mut Facts, t: &str) {
         // Lines starting with '<' are slash-command echoes / local output.
         f.last_prompt = clip(t, 160);
         f.last = Last::UserPrompt;
+        f.failure.clear(); // tried again
     }
 }
 
@@ -656,6 +709,35 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiting_ask_user_question_is_a_question_not_a_permission() {
+        let mut f = Facts::default();
+        apply(&mut f, &serde_json::json!({"type": "assistant", "message": {"stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "toolu_1", "name": "AskUserQuestion",
+            "input": {"questions": [{"question": "¿Cómo lo resolvemos?", "options": [{"label": "A"}, {"label": "B"}]}, {"question": "¿Y la fase 1?", "options": [{"label": "Sí"}]}]}}]}}));
+        let a = build_agent("s1", None, "main", &f, PERMISSION_GUESS + Duration::from_secs(1), Path::new("/x/app"));
+        assert_eq!(a.state, "attention");
+        let p = a.pending.expect("told as a question");
+        assert_eq!((p.kind, p.request_id.as_str(), p.summary.as_str()), ("question", "toolu_1", "¿Cómo lo resolvemos?"));
+        assert_eq!(p.questions.len(), 2);
+        assert!(p.options.is_empty(), "answered in the app");
+    }
+
+    #[test]
+    fn out_of_usage_is_a_failure_until_tried_again() {
+        let mut f = Facts::default();
+        apply(&mut f, &serde_json::json!({"type": "user", "message": {"content": "haz los tests"}}));
+        apply(&mut f, &serde_json::json!({"type": "assistant", "isApiErrorMessage": true, "error": "rate_limit",
+            "message": {"model": "<synthetic>", "stop_reason": "stop_sequence", "content": [{"type": "text", "text": "You've hit your 5-hour limit · resets 4pm (Europe/Madrid)"}]}}));
+        assert_eq!(f.failure, "rate_limit");
+        assert_eq!(f.last, Last::Stopped);
+        let a = build_agent("s1", None, "main", &f, Duration::from_secs(5), Path::new("/x/app"));
+        assert_eq!((a.state, a.failure.as_str()), ("waiting", "rate_limit"));
+        assert!(a.last_text.starts_with("You've hit your 5-hour limit"));
+        // The next prompt clears it.
+        apply(&mut f, &serde_json::json!({"type": "user", "message": {"content": "sigue"}}));
+        assert!(f.failure.is_empty());
+    }
 
     #[test]
     fn reused_pid_is_detected() {
