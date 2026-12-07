@@ -641,9 +641,21 @@ $stack.addEventListener("click", async (e) => {
     case "hide":
       hiddenNotices.add(id);
       return render();
-    case "open":
-      // The contract has no command to open a conversation yet.
-      return say(id, "Disponible pronto");
+    case "open": {
+      if (!isTauri || demo) return say(id, "Disponible pronto");
+      // Brings the session's terminal (or editor / Claude Desktop) to the front.
+      const { invoke } = await import("@tauri-apps/api/core");
+      try {
+        await invoke<string>("open_conversation", { id });
+        // Out of the way, like when opening Settings.
+        pinned = false;
+        hover = false;
+        hoverLock = true;
+        return render();
+      } catch (err) {
+        return say(id, String(err));
+      }
+    }
     case "dismiss": {
       if (!a || needsYou(a)) return;
       dismissed.add(id);

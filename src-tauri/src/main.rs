@@ -3,6 +3,7 @@
 
 mod claude_settings;
 mod dock;
+mod focus;
 mod hook_ipc;
 mod hooks;
 mod sessions;
@@ -115,6 +116,13 @@ fn answer_question(ctx: State<HookCtx>, request_id: String, answer: String) -> R
     let res = ctx.hub.lock().map_err(|e| e.to_string())?.answer_question(&request_id, &answer);
     let _ = ctx.wake.send(());
     res
+}
+
+#[tauri::command]
+fn open_conversation(id: String) -> Result<String, String> {
+    // Only Claude Code sessions are in the registry (with their PID).
+    let pid = sessions::pid_of(&id).ok_or("Disponible pronto para este agente")?;
+    focus::focus_session_window(pid)
 }
 
 #[tauri::command]
@@ -245,6 +253,7 @@ fn main() {
             respond_permission,
             answer_question,
             dismiss_session,
+            open_conversation,
             hooks_status,
             install_hooks,
             uninstall_hooks,

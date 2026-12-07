@@ -86,6 +86,8 @@ pub fn source_of_entrypoint(entrypoint: &str) -> &'static str {
 /// One entry of `~/.claude/sessions/<pid>.json`.
 struct Live {
     session_id: String,
+    /// The running `claude` process.
+    pid: u32,
     name: String,
     status: String,
     entrypoint: String,
@@ -523,6 +525,11 @@ fn read_sub_meta(jsonl: &Path, a: &mut Agent) {
     }
 }
 
+/// PID of the running `claude` process of a session, if it's in the registry.
+pub fn pid_of(session_id: &str) -> Option<u32> {
+    read_registry(&claude_dir())?.into_iter().find(|l| l.session_id == session_id).map(|l| l.pid)
+}
+
 /// Running sessions from `~/.claude/sessions/*.json`. `None` if the registry
 /// doesn't exist (old Claude Code), so the caller can fall back.
 fn read_registry(claude: &Path) -> Option<Vec<Live>> {
@@ -548,6 +555,7 @@ fn read_registry(claude: &Path) -> Option<Vec<Live>> {
         let status_updated_at = v.get("statusUpdatedAt").and_then(Value::as_u64).unwrap_or(0);
         out.push(Live {
             session_id,
+            pid: pid as u32,
             name: s("name"),
             status: s("status"),
             entrypoint: s("entrypoint"),
