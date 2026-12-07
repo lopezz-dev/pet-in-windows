@@ -1,15 +1,46 @@
+import "@fontsource/silkscreen/latin-400.css";
 import "./bubbles.css";
 import "./settings.css";
 import { GLYPH_Z, THEMES, drawAlert, drawGlyph, drawPet, drawTarget, drawThought, themeOf, themePalette, type Pose, type ThemeDef } from "./art";
 import { HEAD_H, HEAD_W, drawHead, type HeadState } from "./heads";
-import { DEFAULTS, PRESET_COLORS, isTauri, loadSettings, onSettings, saveSettings, type HooksStatus, type Settings, type UpdateStatus } from "./settings";
+import { icon, type IconName } from "./icons";
+import { DEFAULTS, PRESET_COLORS, applyAppearance, isTauri, loadSettings, onSettings, saveSettings, type HooksStatus, type Settings, type UpdateStatus } from "./settings";
 
 type PreviewState = "working" | "thinking" | "waiting" | "attention";
 
 let S: Settings = await loadSettings();
+applyAppearance(S.appearance);
 let previewState: PreviewState = "working";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+// ---------------------------------------------------------------------------
+// Sections (sidebar). The dock comes first; with "Solo mascotas" we open there.
+// ---------------------------------------------------------------------------
+type Page = "dock" | "characters" | "pets" | "general";
+let page: Page = S.view === "pets" ? "pets" : "dock";
+function showPage(p: Page) {
+  page = p;
+  for (const b of $("nav").querySelectorAll<HTMLButtonElement>("button[data-page]")) {
+    if (b.dataset.page === p) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  }
+  for (const s of document.querySelectorAll<HTMLElement>("section.page")) s.hidden = s.dataset.page !== p;
+  $("pv-dock").hidden = p === "pets";
+  $("pv-pets").hidden = p !== "pets";
+  $("form").scrollTop = 0;
+}
+for (const el of $("nav").querySelectorAll<HTMLElement>(".nav-icon")) el.innerHTML = icon(el.dataset.icon as IconName);
+$("nav").addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-page]");
+  if (b) showPage(b.dataset.page as Page);
+});
+$("pets-on").addEventListener("click", () => update({ view: "both" }));
+function renderPetsOff() {
+  const off = S.view === "dock";
+  $("pets-off").hidden = !off;
+  $("pets-badge").hidden = !off;
+}
 
 // ---------------------------------------------------------------------------
 // Saving (debounced) + "Guardado" flash
@@ -200,6 +231,9 @@ function renderDockPosition() {
 const renderers = [
   renderThemes,
   segmented("view", "view"),
+  segmented("appearance", "appearance"),
+  () => applyAppearance(S.appearance),
+  renderPetsOff,
   renderDockPosition,
   segmented("colorMode", "colorMode"),
   segmented("bubbleStyle", "bubbleStyle"),
@@ -477,4 +511,5 @@ function drawHeadsPreview(theme: ThemeDef, color: string) {
 }
 
 render();
+showPage(page);
 requestAnimationFrame(frame);

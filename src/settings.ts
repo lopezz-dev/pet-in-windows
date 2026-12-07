@@ -7,10 +7,13 @@ export type BubbleStyle = "pixel" | "comic" | "dark" | "glass";
 export type Zone = "all" | "left" | "center" | "right";
 export type View = "dock" | "pets" | "both";
 export type DockPosition = "bottom-right" | "bottom-left" | "top-center" | "left" | "right" | "custom";
+export type Appearance = "system" | "light" | "dark";
 
 export interface Settings {
   // View: the dock, the classic pets walking on the taskbar, or both
   view: View;
+  /** Light/dark for the dock and Settings; "system" follows Windows. */
+  appearance: Appearance;
   dockPosition: DockPosition;
   /** Centre of the dragged pill, relative to the work area (logical px); used with "custom". */
   dockOffset: { x: number; y: number } | null;
@@ -53,6 +56,7 @@ export const PRESET_COLORS = [
 
 export const DEFAULTS: Settings = {
   view: "dock",
+  appearance: "system",
   dockPosition: "bottom-right",
   dockOffset: null,
   theme: "classic",
@@ -97,6 +101,24 @@ export interface HooksStatus {
 }
 
 export const isTauri = "__TAURI_INTERNALS__" in window;
+
+// ---------------------------------------------------------------------------
+// Appearance: sets <html data-theme="light|dark"> and keeps it in step with
+// Windows when the setting is "system" (WebView2 follows the app theme).
+// ---------------------------------------------------------------------------
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+let appearance: Appearance = "system";
+
+export const resolvedTheme = (a: Appearance = appearance): "light" | "dark" => (a === "system" ? (darkQuery.matches ? "dark" : "light") : a);
+
+export function applyAppearance(a: Appearance) {
+  appearance = a;
+  document.documentElement.dataset.theme = resolvedTheme(a);
+}
+darkQuery.addEventListener("change", () => applyAppearance(appearance));
+
+/** The next value when cycling from the dock: system → light → dark → system. */
+export const nextAppearance = (a: Appearance): Appearance => (a === "system" ? "light" : a === "light" ? "dark" : "system");
 const LS_KEY = "pet-settings";
 
 function merge(raw: unknown): Settings {

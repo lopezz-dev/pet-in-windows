@@ -7,13 +7,16 @@
 // the placement is simulated over the page (npm run dev → /dock.html).
 import "./dock.css";
 import { THEMES, themeOf } from "../art";
-import { HEAD_H, HEAD_W, STATE_COLORS, drawHead } from "../heads";
-import { DEFAULTS, isTauri, loadSettings, onSettings, saveSettings, type Settings } from "../settings";
+import { HEAD_H, HEAD_W, REACT_TIME, STATE_COLORS, drawHead } from "../heads";
+import { DEFAULTS, applyAppearance, isTauri, loadSettings, nextAppearance, onSettings, saveSettings, type Appearance, type Settings } from "../settings";
 import { Demo } from "./demo";
 import { anchorFor, placeRect, type Anchor, type Rect } from "./layout";
+import { morph } from "./morph";
+import { icon } from "../icons";
 import { sourceOf, type Agent, type AgentState, type Source } from "./types";
 
 let S: Settings = await loadSettings();
+applyAppearance(S.appearance);
 
 const $win = document.getElementById("win")!;
 const $dock = document.getElementById("dock")!;
@@ -112,6 +115,9 @@ let anchor: Anchor = guessAnchor();
 /** "Finished" notices: agent id → until (ms). */
 const doneUntil = new Map<string, number>();
 const prevState = new Map<string, AgentState>();
+const prevNeed = new Map<string, boolean>();
+/** One-off head reactions: agent id → what and when (performance.now()). */
+const reactions = new Map<string, { kind: "done" | "alert"; at: number }>();
 /** Notices closed with ×: `${id}|${requestId or kind}`. */
 const hiddenNotices = new Set<string>();
 /** Request ids already answered (hidden until the backend catches up). */
@@ -163,6 +169,11 @@ function setAgents(next: Agent[]) {
       setTimeout(render, 6050);
     }
     if (a.state !== "waiting") doneUntil.delete(a.id);
+    // Heads react to the moments that matter: finishing and needing you.
+    if (prev && prev !== a.state && a.state === "waiting" && (prev === "working" || prev === "thinking")) reactions.set(a.id, { kind: "done", at: performance.now() });
+    const need = needsYou(a);
+    if (need && prevNeed.get(a.id) === false) reactions.set(a.id, { kind: "alert", at: performance.now() });
+    prevNeed.set(a.id, need);
     prevState.set(a.id, a.state);
   }
   // A new request (or the old one gone) un-hides its notice.
@@ -178,8 +189,12 @@ function setAgents(next: Agent[]) {
 const head = (a: Agent | null, scale: number) =>
   `<canvas class="head" data-head="${a ? esc(a.id) : ""}" data-scale="${scale}" width="${HEAD_W * scale}" height="${HEAD_H * scale}" style="width:${HEAD_W * scale}px;height:${HEAD_H * scale}px" aria-hidden="true"></canvas>`;
 
-const btn = (label: string, act: string, id: string, cls = "", arg = "") =>
-  `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${esc(id)}"${arg ? ` data-arg="${esc(arg)}"` : ""}>${esc(label)}</button>`;
+const btn = (label: string, act: string, id: string, cls = "", arg = "", busy = false) =>
+  `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${esc(id)}"${arg ? ` data-arg="${esc(arg)}"` : ""}${busy ? ` disabled aria-busy="true"` : ""}>${esc(label)}</button>`;
+
+/** Requests being answered: their buttons stay disabled so a double click can't send twice. */
+const sending = new Set<string>();
+const isSending = (a: Agent) => !!a.pending && sending.has(a.pending.requestId);
 
 function noteFor(id: string) {
   const n = notes.get(id);
@@ -188,12 +203,14 @@ function noteFor(id: string) {
 
 function permissionButtons(a: Agent) {
   if (!a.pending || a.pending.kind !== "permission") return btn("Ir a la conversación", "open", a.id, "primary");
-  return btn("Permitir", "allow", a.id, "primary") + btn("Siempre", "always", a.id) + btn("Denegar", "deny", a.id, "danger");
+  const b = isSending(a);
+  return btn("Permitir", "allow", a.id, "primary", "", b) + btn("Siempre", "always", a.id, "", "", b) + btn("Denegar", "deny", a.id, "danger", "", b);
 }
 
 function questionButtons(a: Agent) {
   const opts = a.pending?.options ?? [];
-  return opts.map((o, i) => btn(o, "answer", a.id, i === 0 ? "primary" : "", o)).join("") + btn("Responder en la app", "open", a.id);
+  const b = isSending(a);
+  return opts.map((o, i) => btn(o, "answer", a.id, i === 0 ? "primary" : "", o, b)).join("") + btn("Responder en la app", "open", a.id);
 }
 
 /** Requests and finished ones always show their buttons (as in the mockups);
@@ -227,7 +244,7 @@ function noticeCard(n: Notice) {
   const a = n.agent;
   const title = esc(a.name || a.project || "Conversación");
   const meta = [a.project, a.branch].filter(Boolean).map(esc).join(" · ");
-  const close = `<button type="button" class="close" data-act="hide" data-id="${esc(n.key)}" aria-label="Ocultar aviso">×</button>`;
+  const close = `<button type="button" class="close" data-act="hide" data-id="${esc(n.key)}" aria-label="Ocultar aviso">${icon("close", 16)}</button>`;
   const avatar = (c: string) => `<div class="avatar big">${head(a, 3)}<span class="dot" style="--c:${c}"></span></div>`;
   if (n.kind === "done") {
     return `<article class="notice done" data-notice="${esc(n.key)}">${close}
@@ -252,6 +269,14 @@ function noticeCard(n: Notice) {
   </article>`;
 }
 
+const APPEARANCE_LABEL: Record<Appearance, string> = { system: "Tema: como Windows", light: "Tema: claro", dark: "Tema: oscuro" };
+/** Cycles system → light → dark; the icon shows the current choice. */
+function themeButton() {
+  const a = S.appearance;
+  const next = APPEARANCE_LABEL[nextAppearance(a)].replace("Tema: ", "");
+  return `<button type="button" class="icon" data-act="theme" aria-label="${APPEARANCE_LABEL[a]}. Cambiar a ${next}" title="${APPEARANCE_LABEL[a]} · clic: ${next}">${icon(a)}</button>`;
+}
+
 function panel(shown: Agent[], hidden: number) {
   const present = new Set(shown.map(sourceOf));
   const chips = [{ id: "all" as const, label: "Todas" }, ...SOURCES.filter((s) => s.always || present.has(s.id))]
@@ -261,8 +286,9 @@ function panel(shown: Agent[], hidden: number) {
   const count = `${shown.length} activa${shown.length === 1 ? "" : "s"}${hidden ? ` · ${hidden} dormida${hidden === 1 ? "" : "s"} oculta${hidden === 1 ? "" : "s"}` : ""}`;
   return `<section class="panel" aria-label="Agentes">
     <div class="phead"><span class="ptitle">Agentes</span><span class="count">${count}</span>
-      <button type="button" class="icon${pinned ? " on" : ""}" data-act="pin" aria-pressed="${pinned}" aria-label="${pinned ? "Soltar" : "Fijar abierto"}" title="${pinned ? "Soltar" : "Fijar abierto"}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4l-.5 4 2.5 2v1H4V8l2.5-2zM8 9v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
-      <button type="button" class="icon" data-act="settings" aria-label="Ajustes" title="Ajustes"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+      ${themeButton()}
+      <button type="button" class="icon${pinned ? " on" : ""}" data-act="pin" aria-pressed="${pinned}" aria-label="${pinned ? "Soltar" : "Fijar abierto"}" title="${pinned ? "Soltar" : "Fijar abierto"}">${icon("pin")}</button>
+      <button type="button" class="icon" data-act="settings" aria-label="Ajustes" title="Ajustes">${icon("settings")}</button>
     </div>
     <div class="chips" role="group" aria-label="Filtrar por origen">${chips}</div>
     ${rows.length ? `<ul class="rows">${rows.map(row).join("")}</ul>` : `<p class="empty">${shown.length ? "Nada con este filtro." : "No hay conversaciones abiertas."}</p>`}
@@ -278,7 +304,8 @@ function pill(shown: Agent[]) {
   const text = need ? `${need} te necesita${need > 1 ? "n" : ""}` : busy ? `${busy} trabajando` : "Nada pendiente";
   const short = need ? `${need}` : busy ? `${busy}` : "";
   const items = heads.length
-    ? heads.map((a) => `<span class="phead-item">${head(a, 2)}<span class="pdot" style="--c:${dotColor(a)}"></span></span>`).join("")
+    ? // Keyed: heads re-sort as states change; unkeyed, morph swapped in a blank canvas.
+      heads.map((a) => `<span class="phead-item" data-key="${esc(a.id)}">${head(a, 2)}<span class="pdot" style="--c:${dotColor(a)}"></span></span>`).join("")
     : `<span class="phead-item">${head(null, 2)}</span>`;
   const label = anchor.vertical ? (short ? `<span class="ptext${need ? " need" : ""}">${short}</span>` : "") : `<span class="ptext${need ? " need" : busy ? " busy" : ""}">${text}</span>`;
   return `<button type="button" class="pill${need ? " need" : ""}${pinned ? " pinned" : ""}" data-act="pill" aria-expanded="${hover || pinned}" aria-label="Agentes: ${esc(text)}">${items}${more > 0 ? `<span class="more">+${more}</span>` : ""}${label}</button>`;
@@ -296,12 +323,12 @@ function render() {
   const html = top + pill(shown);
   $win.className = `ax-${anchor.ax} ay-${anchor.ay}${anchor.vertical ? " vertical" : ""}${expanded ? " expanded" : ""}`;
   if (html !== lastHtml) {
-    // Keep the list's scroll position across refreshes.
-    const scroll = $stack.querySelector(".rows")?.scrollTop ?? 0;
-    $stack.innerHTML = html;
-    const rows = $stack.querySelector(".rows");
-    if (rows) rows.scrollTop = scroll;
+    // Patch in place: replacing the nodes lost clicks (see morph.ts). It also
+    // keeps the list's scroll position, hover and focus across refreshes.
+    morph($stack, html);
     lastHtml = html;
+    // A new canvas is blank until drawn: draw now, not on the next frame.
+    drawHeads(performance.now());
     for (const id of celebrateSoon) confetti(id);
     celebrateSoon.clear();
   }
@@ -311,23 +338,51 @@ function render() {
 /** Tell Rust (or the browser simulation) how big we are and where the pill is. */
 function report() {
   const r = $dock.getBoundingClientRect();
+  const w = $win.getBoundingClientRect();
   const p = $stack.querySelector(".pill")?.getBoundingClientRect();
   if (!p) return;
   const size = { w: Math.ceil(r.width), h: Math.ceil(r.height) };
-  const pillRect: Rect = { x: p.left - r.left, y: p.top - r.top, w: p.width, h: p.height };
+  // Relative to the window: in the app the window is a bigger, fixed frame.
+  const pillRect: Rect = { x: p.left - w.left, y: p.top - w.top, w: p.width, h: p.height };
   const key = JSON.stringify([size, pillRect, S.dockPosition, S.dockOffset]);
   if (key === lastSize) return;
   lastSize = key;
   if (isTauri) {
+    // Growing: the new panel/notice would show clipped (and half-animated) in
+    // the old, smaller window for a frame or two. Keep it hidden until the
+    // window has its new size, then play the entrance from the start.
+    const grows = size.w > window.innerWidth + 1 || size.h > window.innerHeight + 1;
+    if (grows) $dock.classList.add("sizing");
+    const seq = ++resizeSeq;
     import("@tauri-apps/api/core").then(({ invoke }) =>
-      invoke<Anchor | null>("dock_resize", { w: size.w, h: size.h, pill: pillRect }).then((a) => a && setAnchor(a)),
+      invoke<Anchor | null>("dock_resize", { w: size.w, h: size.h, pill: pillRect })
+        .then((a) => a && setAnchor(a))
+        .finally(() => {
+          if (!grows || seq !== resizeSeq) return;
+          // One frame for Windows to apply the new bounds to the webview.
+          requestAnimationFrame(() => requestAnimationFrame(() => reveal(seq)));
+        }),
     );
   } else {
     simulatePlacement(size, pillRect);
   }
 }
 
+let resizeSeq = 0;
+function reveal(seq: number) {
+  if (seq !== resizeSeq) return;
+  $dock.classList.remove("sizing");
+  for (const el of $stack.querySelectorAll<HTMLElement>(".panel, .notice, .row")) {
+    for (const anim of el.getAnimations()) {
+      anim.cancel();
+      anim.play();
+    }
+  }
+}
+
 function setAnchor(a: Anchor) {
+  $dock.style.setProperty("--dx", `${a.dx ?? 0}px`);
+  $dock.style.setProperty("--dy", `${a.dy ?? 0}px`);
   if (a.ax === anchor.ax && a.ay === anchor.ay && a.vertical === anchor.vertical) return;
   anchor = a;
   lastHtml = ""; // vertical pill has a different markup
@@ -384,6 +439,15 @@ let last = performance.now();
 function frame(now: number) {
   const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
   last = now;
+  const dpr = window.devicePixelRatio || 1;
+  drawHeads(now);
+  // Confetti over the whole stack.
+  drawConfetti(dt, dpr);
+  updateHover(dt);
+  requestAnimationFrame(frame);
+}
+
+function drawHeads(now: number) {
   const t = now / 1000;
   const byId = new Map(input.map((a) => [a.id, a]));
   const dpr = window.devicePixelRatio || 1;
@@ -399,9 +463,14 @@ function frame(now: number) {
     c.clearRect(0, 0, w, h);
     const a = byId.get(cv.dataset.head ?? "");
     const state = !a ? "sleep" : a.state === "idle" ? "sleep" : needsYou(a) ? "attention" : a.state;
-    drawHead(c, { theme: a ? themeFor(a) : themeOf(S.theme === "mix" ? "classic" : S.theme), color: a ? colorFor(a) : S.colorMode === "fixed" ? S.color : "#8d8d99", state, scale: sc, x: 0, y: 0, t: t + (a ? hash(a.id) % 7 : 0) });
+    const r = a ? reactions.get(a.id) : undefined;
+    const react = r ? { kind: r.kind, age: (now - r.at) / 1000 } : null;
+    if (r && react && react.age > REACT_TIME[r.kind]) reactions.delete(a!.id);
+    drawHead(c, { theme: a ? themeFor(a) : themeOf(S.theme === "mix" ? "classic" : S.theme), color: a ? colorFor(a) : S.colorMode === "fixed" ? S.color : "#8d8d99", state, scale: sc, x: 0, y: 0, t: t + (a ? hash(a.id) % 7 : 0), react });
   }
-  // Confetti over the whole stack.
+}
+
+function drawConfetti(dt: number, dpr: number) {
   const r = $stack.getBoundingClientRect();
   if ($fx.width !== Math.round(r.width * dpr) || $fx.height !== Math.round(r.height * dpr)) {
     $fx.width = Math.round(r.width * dpr);
@@ -426,8 +495,6 @@ function frame(now: number) {
     fx.fillRect(Math.round(b.x), Math.round(b.y), 4, 4);
   }
   fx.globalAlpha = 1;
-  updateHover(dt);
-  requestAnimationFrame(frame);
 }
 
 // ---------------------------------------------------------------------------
@@ -551,6 +618,12 @@ $stack.addEventListener("contextmenu", (e) => {
 });
 
 async function openSettings() {
+  // The dock is always on top: left open (pinned), it covered the Settings
+  // window it had just opened. Fold it; it opens again on the next hover.
+  pinned = false;
+  hover = false;
+  hoverLock = true;
+  render();
   if (isTauri) {
     const { invoke } = await import("@tauri-apps/api/core");
     invoke("open_settings");
@@ -597,15 +670,32 @@ $stack.addEventListener("click", async (e) => {
       return render();
     case "settings":
       return openSettings();
+    case "theme":
+      S = { ...S, appearance: nextAppearance(S.appearance) };
+      applyAppearance(S.appearance);
+      render();
+      return saveSettings(S);
     case "filter":
       filter = id as Source | "all";
       return render();
     case "hide":
       hiddenNotices.add(id);
       return render();
-    case "open":
-      // The contract has no command to open a conversation yet.
-      return say(id, "Disponible pronto");
+    case "open": {
+      if (!isTauri || demo) return say(id, "Disponible pronto");
+      // Brings the session's terminal (or editor / Claude Desktop) to the front.
+      const { invoke } = await import("@tauri-apps/api/core");
+      try {
+        await invoke<string>("open_conversation", { id });
+        // Out of the way, like when opening Settings.
+        pinned = false;
+        hover = false;
+        hoverLock = true;
+        return render();
+      } catch (err) {
+        return say(id, String(err));
+      }
+    }
     case "dismiss": {
       if (!a || needsYou(a)) return;
       dismissed.add(id);
@@ -626,11 +716,13 @@ $stack.addEventListener("click", async (e) => {
         answered.add(req);
         return setAgents(demo.snapshot());
       }
+      if (sending.has(req)) return;
+      sending.add(req);
+      render();
       const ok = act === "answer" ? await call("answer_question", { requestId: req, answer }, id) : await call("respond_permission", { requestId: req, decision: act }, id);
-      if (ok) {
-        answered.add(req);
-        render();
-      }
+      sending.delete(req);
+      if (ok) answered.add(req);
+      render();
       return;
     }
   }
@@ -640,6 +732,7 @@ $stack.addEventListener("click", async (e) => {
 // Wiring
 // ---------------------------------------------------------------------------
 onSettings((s) => {
+  applyAppearance(s.appearance);
   const moved = s.dockPosition !== S.dockPosition || JSON.stringify(s.dockOffset) !== JSON.stringify(S.dockOffset);
   S = s;
   if (moved && !isTauri) setAnchor(anchorFor(S.dockPosition, S.dockOffset, simArea()));
@@ -657,7 +750,12 @@ if (isTauri) {
   await listen<Agent[]>("agents", (e) => {
     if (!demo) setAgents(e.payload);
   });
-  await listen<{ x: number; y: number }>("cursor", (e) => {
+  // Only this window's cursor. Rust sends one "cursor" stream per window (pets
+  // and dock, each relative to its own window), but the global listen() of
+  // Tauri v2 receives events for every target: the other window's positions
+  // made this one think the mouse had left, so it flickered and lost clicks.
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  await getCurrentWebviewWindow().listen<{ x: number; y: number }>("cursor", (e) => {
     cursor = e.payload;
   });
   await listen("dismiss-resting", () => {

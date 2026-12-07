@@ -7,8 +7,13 @@ import { themePalette, type ThemeDef } from "./art";
 export type AgentState = "working" | "thinking" | "waiting" | "attention" | "idle";
 export type HeadState = AgentState | "sleep";
 
-export const HEAD_W = 14;
-export const HEAD_H = 12;
+/** The sprite itself. */
+const SPRITE_W = 14;
+const SPRITE_H = 12;
+/** One transparent pixel around it, so heads can hop and shake without being cut. */
+const PAD = 1;
+export const HEAD_W = SPRITE_W + 2 * PAD;
+export const HEAD_H = SPRITE_H + 2 * PAD;
 
 /** Status colours shared by the dock (dots, lights, text). */
 export const STATE_COLORS: Record<HeadState, string> = {
@@ -30,8 +35,39 @@ export interface HeadOpts {
   /** Top-left corner, in canvas pixels. */
   x: number;
   y: number;
-  /** Seconds; drives blinking and the status light. */
+  /** Seconds; drives blinking, the status light and the idle motion. */
   t: number;
+  /** A short one-off reaction: a hop when it finishes, a shake when it needs you.
+   *  `age` is seconds since it started; it ends on its own. */
+  react?: { kind: "done" | "alert"; age: number } | null;
+}
+
+/** How long each reaction lasts (s); callers can drop it afterwards. */
+export const REACT_TIME = { done: 0.9, alert: 0.8 } as const;
+
+/** Idle motion per state, in sprite pixels: small, on whole pixels, never smooth. */
+function motion(o: HeadOpts, asleep: boolean) {
+  let dx = 0;
+  let dy = 0;
+  let look = 0; // pupils: -1 left, 1 right
+  const r = o.react;
+  if (r && r.kind === "done" && r.age < REACT_TIME.done) {
+    // Two little hops.
+    dy = r.age < 0.25 || (r.age > 0.4 && r.age < 0.6) ? -1 : 0;
+  } else if (r && r.kind === "alert" && r.age < REACT_TIME.alert) {
+    dx = Math.floor(r.age * 22) % 2 ? 1 : -1;
+  } else if (asleep) {
+    dy = o.t % 3.2 < 1.6 ? 0 : 1; // slow breathing
+  } else if (o.state === "working") {
+    dy = o.t % 0.6 < 0.12 ? 1 : 0; // a nod on every beat
+  } else if (o.state === "thinking") {
+    const s = Math.sin(o.t * 0.9);
+    look = s > 0.45 ? 1 : s < -0.45 ? -1 : 0; // looks around
+  } else if (o.state === "attention") {
+    // Bursts of shaking, then a pause.
+    dx = o.t % 1.4 < 0.35 ? (Math.floor(o.t * 20) % 2 ? 1 : -1) : 0;
+  }
+  return { dx, dy, look };
 }
 
 // Legend: o outline · b body · h shine · s shadow · e eyes · x theme ornament
@@ -122,14 +158,17 @@ export function drawHead(ctx: CanvasRenderingContext2D, o: HeadOpts) {
   const def = HEADS[id] ?? GENERIC;
   const p = themePalette(o.theme, o.color);
   const sc = Math.max(1, Math.round(o.scale));
-  const ox = Math.round(o.x);
-  const oy = Math.round(o.y);
   const asleep = o.state === "idle" || o.state === "sleep";
+  const m = motion(o, asleep);
+  const ox = Math.round(o.x) + (PAD + m.dx) * sc;
+  const oy = Math.round(o.y) + (PAD + m.dy) * sc;
 
   // Expression. Awake heads blink for ~0.13 s every few seconds.
   const blink = !asleep && (o.t % 3.7) > 3.57;
   let eyes: keyof typeof EYES = "open";
-  if (asleep || blink) eyes = "closed";
+  if (o.react?.kind === "alert" && o.react.age < REACT_TIME.alert) eyes = "wide";
+  else if (o.react?.kind === "done" && o.react.age < REACT_TIME.done) eyes = "happy";
+  else if (asleep || blink) eyes = "closed";
   else if (o.state === "waiting") eyes = "happy";
   else if (o.state === "attention") eyes = "wide";
 
@@ -174,5 +213,16 @@ export function drawHead(ctx: CanvasRenderingContext2D, o: HeadOpts) {
     }
   }
   if (eyes === "open" || eyes === "happy") for (const [r, c] of CHEEKS) cell(r, c, color.p);
-  for (const [r, c] of EYES[eyes]) cell(r, c, color.e);
+  const shift = eyes === "open" ? m.look : 0;
+  for (const [r, c] of EYES[eyes]) cell(r, c + shift, color.e);
+
+  // Finishing: two sparkles blink in the corners while it hops.
+  if (o.react?.kind === "done" && o.react.age < REACT_TIME.done && Math.floor(o.react.age * 10) % 2 === 0) {
+    const sparkle = (c: number, r: number) => {
+      ctx.fillStyle = STATE_COLORS.working;
+      ctx.fillRect(Math.round(o.x) + c * sc, Math.round(o.y) + r * sc, sc, sc);
+    };
+    sparkle(0, 2);
+    sparkle(HEAD_W - 1, 1);
+  }
 }

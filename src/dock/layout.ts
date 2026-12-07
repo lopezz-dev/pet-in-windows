@@ -8,6 +8,9 @@ export interface Anchor {
   ax: Align;
   ay: Align;
   vertical: boolean;
+  /** App only: shift of the dock inside its fixed window (dock.rs, `frame_rect`). */
+  dx?: number;
+  dy?: number;
 }
 export interface Rect {
   x: number;

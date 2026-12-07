@@ -4,7 +4,8 @@
 //! pill sits inside it (`dock_resize`). Rust owns the placement: it reads
 //! `dockPosition` / `dockOffset` from the settings, sticks the window to that
 //! spot of the primary monitor's work area and tells the frontend which way to
-//! grow (`Anchor`). Dragging the pill moves the window from here too, using the
+//! grow (`Anchor`). The window itself is a fixed frame (`FRAME`) that never
+//! resizes on hover; the dock moves inside it. Dragging the pill moves the window from here too, using the
 //! global cursor, and the drop is saved as `dockPosition: "custom"`.
 //!
 //! Keep `anchor_for` / `place_rect` in sync with src/dock/layout.ts, which
@@ -34,7 +35,19 @@ pub struct Anchor {
     pub ay: &'static str,
     /// Side positions: the pill is a column and the panel opens beside it.
     pub vertical: bool,
+    /// How far the dock is moved from its anchored corner of the window, when
+    /// the window (a fixed frame) had to be pulled back inside the screen.
+    pub dx: f64,
+    pub dy: f64,
 }
+
+/// The window is a fixed, transparent frame with room for the open panel, so
+/// expanding and folding never resize it: WebView2 repaints a transparent
+/// window a frame late after a resize, and the dock flickered every time.
+/// Clicks pass through the empty part (see `set_click_through`).
+const FRAME: (f64, f64) = (480.0, 680.0);
+/// Side positions: the panel opens beside the pill column.
+const FRAME_VERTICAL: (f64, f64) = (560.0, 680.0);
 
 #[derive(Clone, Copy, Debug)]
 struct Drag {
@@ -46,7 +59,7 @@ struct Drag {
 struct Layout {
     /// Window size requested by the frontend (logical px).
     size: (f64, f64),
-    /// The pill inside the window (logical px).
+    /// The pill, relative to the window's top-left (logical px).
     pill: Rect,
     drag: Option<Drag>,
 }
@@ -56,7 +69,7 @@ pub struct Dock(Mutex<Layout>);
 
 /// Which way the dock grows. `area` is the logical size (w, h) of the work area.
 pub fn anchor_for(position: &str, offset: Option<(f64, f64)>, area: (f64, f64)) -> Anchor {
-    let a = |ax, ay, vertical| Anchor { ax, ay, vertical };
+    let a = |ax, ay, vertical| Anchor { ax, ay, vertical, dx: 0.0, dy: 0.0 };
     match position {
         "bottom-left" => a("start", "end", false),
         "top-center" => a("center", "start", false),
@@ -108,6 +121,22 @@ pub fn place_rect(position: &str, offset: Option<(f64, f64)>, area: (f64, f64), 
     (x.min(area.0 - w).max(0.0), y.min(area.1 - h).max(0.0))
 }
 
+/// The window frame around the dock: its top-left (work-area logical px) and
+/// the shift of the dock from its anchored spot inside it. `dock` is the
+/// top-left `place_rect` gave for a window of the dock's own `size`.
+pub fn frame_rect(anchor: Anchor, area: (f64, f64), dock: (f64, f64), size: (f64, f64), frame: (f64, f64)) -> ((f64, f64), (f64, f64)) {
+    // Where the CSS puts the dock inside the frame (see dock.css, #dock).
+    let inner = |align: &str, extent: f64, content: f64| match align {
+        "start" => 0.0,
+        "end" => extent - content,
+        _ => (extent - content) / 2.0,
+    };
+    let (ix, iy) = (inner(anchor.ax, frame.0, size.0), inner(anchor.ay, frame.1, size.1));
+    let fx = (dock.0 - ix).min(area.0 - frame.0).max(0.0);
+    let fy = (dock.1 - iy).min(area.1 - frame.1).max(0.0);
+    ((fx, fy), (dock.0 - fx - ix, dock.1 - fy - iy))
+}
+
 fn dock_settings(app: &AppHandle) -> (String, Option<(f64, f64)>) {
     let s = crate::load_settings(app.clone());
     let position = s.get("dockPosition").and_then(|v| v.as_str()).unwrap_or("bottom-right").to_string();
@@ -135,19 +164,51 @@ pub fn place(app: &AppHandle) -> Option<Anchor> {
     let anchor = anchor_for(&position, offset, area_l);
     // Before the frontend's first report, a pill-sized placeholder.
     let size = (size.0.max(48.0).min(area_l.0), size.1.max(40.0).min(area_l.1));
-    let (x, y) = place_rect(&position, offset, area_l, size, pill);
+    let dock = place_rect(&position, offset, area_l, size, pill);
+    let base = if anchor.vertical { FRAME_VERTICAL } else { FRAME };
+    // Bigger than the frame only if the content ever outgrows it.
+    let frame = (base.0.max(size.0).min(area_l.0), base.1.max(size.1).min(area_l.1));
+    let ((x, y), (dx, dy)) = frame_rect(anchor, area_l, dock, size, frame);
 
-    let phys_size = PhysicalSize::new((size.0 * sf).round() as u32, (size.1 * sf).round() as u32);
+    let phys_size = PhysicalSize::new((frame.0 * sf).round() as u32, (frame.1 * sf).round() as u32);
     let phys_pos = PhysicalPosition::new(area.position.x + (x * sf).round() as i32, area.position.y + (y * sf).round() as i32);
-    // Grow and move together; order matters less than avoiding redundant calls.
-    if win.outer_size().ok() != Some(phys_size) {
-        let _ = win.set_size(phys_size);
-    }
-    if win.outer_position().ok() != Some(phys_pos) {
-        let _ = win.set_position(phys_pos);
+    if win.outer_size().ok() != Some(phys_size) || win.outer_position().ok() != Some(phys_pos) {
+        set_bounds(&win, phys_pos, phys_size);
     }
     let _ = win.set_always_on_top(true);
-    Some(anchor)
+    Some(Anchor { dx, dy, ..anchor })
+}
+
+/// Moves and resizes in one step. Tauri's `set_size` + `set_position` are two
+/// separate (asynchronous) SetWindowPos calls: in between, Windows painted the
+/// window with its new size at its old place, and since the content is
+/// anchored to the pill's corner, the dock jumped for a frame every time it
+/// expanded or folded.
+#[cfg(windows)]
+fn set_bounds(win: &WebviewWindow, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER};
+    let Ok(hwnd) = win.hwnd() else {
+        let _ = win.set_size(size);
+        let _ = win.set_position(pos);
+        return;
+    };
+    unsafe {
+        SetWindowPos(
+            hwnd.0 as _,
+            std::ptr::null_mut(),
+            pos.x,
+            pos.y,
+            size.width as i32,
+            size.height as i32,
+            SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn set_bounds(win: &WebviewWindow, pos: PhysicalPosition<i32>, size: PhysicalSize<u32>) {
+    let _ = win.set_size(size);
+    let _ = win.set_position(pos);
 }
 
 /// The frontend reports its laid-out size (and where the pill is inside it).
@@ -272,5 +333,28 @@ mod tests {
         assert_eq!(place_rect("custom", Some((5000.0, 5000.0)), AREA, (200.0, 48.0), PILL), (1720.0, 984.0));
         // No offset saved yet: like bottom-right.
         assert_eq!(place_rect("custom", None, AREA, (200.0, 48.0), PILL), (1708.0, 972.0));
+    }
+
+    #[test]
+    fn the_frame_stays_put_while_the_dock_expands() {
+        let anchor = anchor_for("bottom-right", None, AREA);
+        let folded = (200.0, 48.0);
+        let open = (450.0, 560.0);
+        let f1 = frame_rect(anchor, AREA, place_rect("bottom-right", None, AREA, folded, PILL), folded, FRAME);
+        let f2 = frame_rect(anchor, AREA, place_rect("bottom-right", None, AREA, open, PILL), open, FRAME);
+        assert_eq!(f1, f2);
+        assert_eq!(f1, ((1920.0 - MARGIN - FRAME.0, 1032.0 - MARGIN - FRAME.1), (0.0, 0.0)));
+    }
+
+    #[test]
+    fn a_frame_pulled_inside_shifts_the_dock_back_to_its_spot() {
+        // Pill saved high up: the frame can't hang that far down, so it's
+        // clamped and the dock moves inside it to stay where it was saved.
+        let anchor = anchor_for("custom", Some((300.0, 450.0)), AREA);
+        let size = (200.0, 48.0);
+        let dock = place_rect("custom", Some((300.0, 450.0)), AREA, size, PILL);
+        let ((fx, fy), (dx, dy)) = frame_rect(anchor, AREA, dock, size, FRAME);
+        assert_eq!((fx, fy), (200.0, AREA.1 - FRAME.1));
+        assert_eq!((fx + dx, fy + dy), dock);
     }
 }

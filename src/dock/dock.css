@@ -1,21 +1,67 @@
 /* The dock window. Transparent everywhere except the pill, panel and notices
    (the window is click-through outside them). */
-:root {
+:root,
+:root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #0e0e11;
   --border: #26262d;
+  --border-hover: #383842;
   --row: #141418;
   --row-border: #1f1f25;
   --raised: #1d1d23;
+  --raised-hover: #26262e;
   --raised-border: #2c2c34;
+  --chip: #1a1a1f;
+  --chip-text: #b9b9c2;
+  --code: #17171c;
   --text: #f2f2f4;
   --text-2: #c9c9d1;
   --muted: #9b9ba6;
   --faint: #8a8a96;
+  --ink: #111114; /* text on the light "primary" surfaces */
+  --primary-hover: #ffffff;
   --alert-bg: #1a1214;
   --alert-border: #4a2427;
-  --sans: Inter, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --alert-text: #ff8a8d;
+  --danger-hover: #2a1517;
+  --note: #f5c542;
+  --focus: #6a9fe0;
+  --scroll: #2c2c34;
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #fbfbfa;
+  --border: #d9d7d0;
+  --border-hover: #bdbab1;
+  --row: #ffffff;
+  --row-border: #e6e4de;
+  --raised: #f0efeb;
+  --raised-hover: #e6e4de;
+  --raised-border: #dcdad3;
+  --chip: #eeede9;
+  --chip-text: #4b4855;
+  --code: #f3f2ee;
+  --text: #1c1b21;
+  --text-2: #3f3c47;
+  --muted: #6d6977;
+  --faint: #7c7886;
+  --ink: #ffffff;
+  --primary-hover: #33313b;
+  --alert-bg: #fff3f2;
+  --alert-border: #f0b9b6;
+  --alert-text: #c42f3b;
+  --danger-hover: #ffe6e4;
+  --note: #a86b00;
+  --focus: #2f6fd0;
+  --scroll: #d4d2cb;
+}
+:root {
+  /* Windows 11's own type: nothing to download, matches the shell. */
+  --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --fast: 0.12s;
 }
 
 html,
@@ -39,6 +85,8 @@ body {
 #dock {
   position: absolute;
   width: max-content;
+  /* Set by Rust when the fixed window had to be pulled inside the screen. */
+  translate: var(--dx, 0px) var(--dy, 0px);
 }
 #stack {
   display: flex;
@@ -97,10 +145,62 @@ button {
   font: inherit;
   color: inherit;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 button:focus-visible {
-  outline: 2px solid #6a9fe0;
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+button:disabled,
+button[aria-busy="true"] {
+  cursor: default;
+  opacity: 0.55;
+}
+
+/* --- Motion --------------------------------------------------------------- */
+/* While the window grows to fit new content, show only the pill (see report()). */
+#dock.sizing .panel,
+#dock.sizing .notice {
+  visibility: hidden;
+}
+/* Panels and notices grow out of the pill: the origin is the side it sits on. */
+.ay-end .panel,
+.ay-end .notice {
+  --from: 0, 8px;
+  transform-origin: bottom center;
+}
+.ay-start .panel,
+.ay-start .notice {
+  --from: 0, -8px;
+  transform-origin: top center;
+}
+.vertical.ax-end .panel,
+.vertical.ax-end .notice {
+  --from: 8px, 0;
+  transform-origin: center right;
+}
+.vertical.ax-start .panel,
+.vertical.ax-start .notice {
+  --from: -8px, 0;
+  transform-origin: center left;
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translate(var(--from, 0, 8px)) scale(0.97);
+  }
+}
+@keyframes row-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes need {
+  50% {
+    /* inset: the window ends at the pill edge, an outer glow would be cut */
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--alert-text) 30%, transparent);
+  }
 }
 
 /* --- Pill ------------------------------------------------------------------ */
@@ -113,15 +213,23 @@ button:focus-visible {
   border-radius: 16px;
   padding: 8px 14px 12px;
   touch-action: none;
+  transition:
+    border-color var(--fast),
+    background-color 0.2s,
+    transform var(--fast) var(--ease);
 }
 .pill:hover {
-  border-color: #34343d;
+  border-color: var(--border-hover);
+}
+.pill:active {
+  transform: scale(0.98);
 }
 .pill.need {
   border-color: var(--alert-border);
+  animation: need 1.6s ease-in-out infinite;
 }
 .pill.pinned {
-  border-color: #3a3a44;
+  border-color: var(--border-hover);
 }
 .vertical .pill {
   flex-direction: column;
@@ -130,6 +238,7 @@ button:focus-visible {
 }
 .dragging .pill {
   cursor: grabbing;
+  transform: scale(1.02);
 }
 .phead-item {
   position: relative;
@@ -148,6 +257,7 @@ button:focus-visible {
   margin-left: -3px;
   border-radius: 50%;
   background: var(--c);
+  transition: background-color 0.3s;
 }
 .ptext {
   font-size: 12px;
@@ -158,7 +268,7 @@ button:focus-visible {
   color: var(--text-2);
 }
 .ptext.need {
-  color: #ff8a8d;
+  color: var(--alert-text);
   font-weight: 600;
 }
 .more {
@@ -172,6 +282,10 @@ button:focus-visible {
   box-sizing: border-box;
   background: var(--bg);
   border: 1px solid var(--border);
+  animation: pop-in 0.18s var(--ease);
+  transition:
+    background-color 0.2s,
+    border-color 0.2s;
 }
 .panel {
   width: 450px;
@@ -184,16 +298,16 @@ button:focus-visible {
 .phead {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 2px 4px 4px;
 }
 .ptitle {
-  font-size: 15px;
-  font-weight: 600;
+  font: 600 15px/1.2 var(--display);
 }
 .count {
   font-size: 12px;
   color: var(--faint);
+  margin-left: 2px;
 }
 .icon {
   width: 32px;
@@ -206,6 +320,17 @@ button:focus-visible {
   align-items: center;
   justify-content: center;
   padding: 0;
+  transition:
+    background-color var(--fast),
+    color var(--fast),
+    transform var(--fast) var(--ease);
+}
+.icon:hover {
+  background: var(--raised-hover);
+  color: var(--text);
+}
+.icon:active {
+  transform: scale(0.92);
 }
 .icon:first-of-type {
   margin-left: auto;
@@ -216,7 +341,7 @@ button:focus-visible {
 }
 .icon.on {
   background: var(--text);
-  color: #111114;
+  color: var(--ink);
   border-color: var(--text);
 }
 .chips {
@@ -226,20 +351,28 @@ button:focus-visible {
   padding: 0 4px;
 }
 .chip {
-  background: #1a1a1f;
-  color: #b9b9c2;
+  background: var(--chip);
+  color: var(--chip-text);
   border: 0;
   border-radius: 999px;
   padding: 5px 11px;
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color var(--fast),
+    color var(--fast),
+    transform var(--fast) var(--ease);
 }
 .chip:hover {
   color: var(--text);
 }
+.chip:active {
+  transform: scale(0.95);
+}
 .chip.on {
   background: var(--text);
-  color: #111114;
+  color: var(--ink);
 }
 .rows {
   list-style: none;
@@ -251,7 +384,7 @@ button:focus-visible {
   max-height: 440px;
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: #2c2c34 transparent;
+  scrollbar-color: var(--scroll) transparent;
 }
 .row {
   position: relative;
@@ -261,6 +394,22 @@ button:focus-visible {
   border-radius: 14px;
   background: var(--row);
   border: 1px solid var(--row-border);
+  animation: row-in 0.2s var(--ease) both;
+  transition:
+    background-color 0.25s,
+    border-color 0.25s;
+}
+.row:nth-child(2) {
+  animation-delay: 30ms;
+}
+.row:nth-child(3) {
+  animation-delay: 60ms;
+}
+.row:nth-child(n + 4) {
+  animation-delay: 90ms;
+}
+.row:hover {
+  border-color: var(--border-hover);
 }
 .row.alert {
   background: var(--alert-bg);
@@ -297,6 +446,7 @@ button:focus-visible {
   border-radius: 50%;
   background: var(--c);
   border: 2px solid var(--bg);
+  transition: background-color 0.3s;
 }
 .body {
   flex: 1;
@@ -322,6 +472,7 @@ button:focus-visible {
   font-size: 11px;
   color: var(--faint);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .meta {
   font-size: 12px;
@@ -344,9 +495,16 @@ button:focus-visible {
 .status .label {
   color: var(--c);
   white-space: nowrap;
+  font-weight: 600;
+}
+/* State colours are tuned for the dark panel; on white, yellow and green need
+   more ink to stay readable. */
+[data-theme="light"] .status .label,
+[data-theme="light"] .kicker {
+  color: color-mix(in srgb, var(--c) 62%, #000);
 }
 .status .detail {
-  color: #b9b9c2;
+  color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -365,19 +523,30 @@ button:focus-visible {
   position: absolute;
   right: 10px;
   top: 8px;
-  display: none;
+  display: flex;
   align-items: center;
   padding-left: 12px;
   background: linear-gradient(90deg, transparent, var(--row) 12px);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(4px);
+  transition:
+    opacity var(--fast),
+    transform var(--fast) var(--ease),
+    visibility 0s linear var(--fast);
 }
 .row:hover .quick,
+.row:focus-within .quick,
 .quick.show {
-  display: flex;
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition-delay: 0s;
 }
 
 .btn {
   background: var(--raised);
-  color: #e6e6ea;
+  color: var(--text);
   border: 1px solid var(--raised-border);
   border-radius: 9px;
   padding: 0 14px;
@@ -385,9 +554,17 @@ button:focus-visible {
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
+  transition:
+    background-color var(--fast),
+    border-color var(--fast),
+    transform var(--fast) var(--ease),
+    opacity var(--fast);
 }
 .btn:hover {
-  background: #25252d;
+  background: var(--raised-hover);
+}
+.btn:active {
+  transform: scale(0.96);
 }
 .btn.small {
   height: 28px;
@@ -396,24 +573,25 @@ button:focus-visible {
 }
 .btn.primary {
   background: var(--text);
-  color: #111114;
+  color: var(--ink);
   border-color: var(--text);
 }
 .btn.primary:hover {
-  background: #ffffff;
+  background: var(--primary-hover);
 }
 .btn.danger {
   background: transparent;
-  color: #ff8a8d;
+  color: var(--alert-text);
   border-color: var(--alert-border);
 }
 .btn.danger:hover {
-  background: #2a1517;
+  background: var(--danger-hover);
 }
 .note {
   font-size: 12px;
-  color: #f5c542;
+  color: var(--note);
   white-space: nowrap;
+  animation: row-in 0.18s var(--ease);
 }
 
 /* --- Notices --------------------------------------------------------------- */
@@ -452,8 +630,7 @@ button:focus-visible {
   color: var(--c);
 }
 .ntitle {
-  font-size: 15px;
-  font-weight: 600;
+  font: 600 15px/1.25 var(--display);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -461,8 +638,8 @@ button:focus-visible {
 .cmd {
   font-family: var(--mono);
   font-size: 13px;
-  color: #e6e6ea;
-  background: #17171c;
+  color: var(--text);
+  background: var(--code);
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 10px 12px;
@@ -484,9 +661,12 @@ button:focus-visible {
   border: 0;
   background: transparent;
   color: var(--faint);
-  font-size: 18px;
-  line-height: 1;
+  display: grid;
+  place-items: center;
   padding: 0;
+  transition:
+    background-color var(--fast),
+    color var(--fast);
 }
 .close:hover {
   background: var(--raised);
@@ -496,6 +676,12 @@ button:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   #fx {
     display: none;
+  }
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
   }
 }
 
