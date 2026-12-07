@@ -304,7 +304,8 @@ function pill(shown: Agent[]) {
   const text = need ? `${need} te necesita${need > 1 ? "n" : ""}` : busy ? `${busy} trabajando` : "Nada pendiente";
   const short = need ? `${need}` : busy ? `${busy}` : "";
   const items = heads.length
-    ? heads.map((a) => `<span class="phead-item">${head(a, 2)}<span class="pdot" style="--c:${dotColor(a)}"></span></span>`).join("")
+    ? // Keyed: heads re-sort as states change; unkeyed, morph swapped in a blank canvas.
+      heads.map((a) => `<span class="phead-item" data-key="${esc(a.id)}">${head(a, 2)}<span class="pdot" style="--c:${dotColor(a)}"></span></span>`).join("")
     : `<span class="phead-item">${head(null, 2)}</span>`;
   const label = anchor.vertical ? (short ? `<span class="ptext${need ? " need" : ""}">${short}</span>` : "") : `<span class="ptext${need ? " need" : busy ? " busy" : ""}">${text}</span>`;
   return `<button type="button" class="pill${need ? " need" : ""}${pinned ? " pinned" : ""}" data-act="pill" aria-expanded="${hover || pinned}" aria-label="Agentes: ${esc(text)}">${items}${more > 0 ? `<span class="more">+${more}</span>` : ""}${label}</button>`;
@@ -326,6 +327,8 @@ function render() {
     // keeps the list's scroll position, hover and focus across refreshes.
     morph($stack, html);
     lastHtml = html;
+    // A new canvas is blank until drawn: draw now, not on the next frame.
+    drawHeads(performance.now());
     for (const id of celebrateSoon) confetti(id);
     celebrateSoon.clear();
   }
@@ -436,6 +439,15 @@ let last = performance.now();
 function frame(now: number) {
   const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
   last = now;
+  const dpr = window.devicePixelRatio || 1;
+  drawHeads(now);
+  // Confetti over the whole stack.
+  drawConfetti(dt, dpr);
+  updateHover(dt);
+  requestAnimationFrame(frame);
+}
+
+function drawHeads(now: number) {
   const t = now / 1000;
   const byId = new Map(input.map((a) => [a.id, a]));
   const dpr = window.devicePixelRatio || 1;
@@ -456,7 +468,9 @@ function frame(now: number) {
     if (r && react && react.age > REACT_TIME[r.kind]) reactions.delete(a!.id);
     drawHead(c, { theme: a ? themeFor(a) : themeOf(S.theme === "mix" ? "classic" : S.theme), color: a ? colorFor(a) : S.colorMode === "fixed" ? S.color : "#8d8d99", state, scale: sc, x: 0, y: 0, t: t + (a ? hash(a.id) % 7 : 0), react });
   }
-  // Confetti over the whole stack.
+}
+
+function drawConfetti(dt: number, dpr: number) {
   const r = $stack.getBoundingClientRect();
   if ($fx.width !== Math.round(r.width * dpr) || $fx.height !== Math.round(r.height * dpr)) {
     $fx.width = Math.round(r.width * dpr);
@@ -481,8 +495,6 @@ function frame(now: number) {
     fx.fillRect(Math.round(b.x), Math.round(b.y), 4, 4);
   }
   fx.globalAlpha = 1;
-  updateHover(dt);
-  requestAnimationFrame(frame);
 }
 
 // ---------------------------------------------------------------------------

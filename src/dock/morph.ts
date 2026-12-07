@@ -7,7 +7,8 @@
 // stay the same objects: only their attributes, text and children change.
 
 /** Rows and notices carry an identity: a different key means a different node. */
-const keyOf = (n: Node) => (n instanceof Element ? (n.getAttribute("data-row") ?? n.getAttribute("data-notice") ?? n.getAttribute("data-head")) : null);
+const keyOf = (n: Node) =>
+  n instanceof Element ? (n.getAttribute("data-row") ?? n.getAttribute("data-notice") ?? n.getAttribute("data-head") ?? n.getAttribute("data-key")) : null;
 
 function sameKind(a: Node, b: Node) {
   return a.nodeType === b.nodeType && a.nodeName === b.nodeName && keyOf(a) === keyOf(b);
