@@ -710,7 +710,12 @@ if (isTauri) {
   await listen<Agent[]>("agents", (e) => {
     if (!demo) setAgents(e.payload);
   });
-  await listen<{ x: number; y: number }>("cursor", (e) => {
+  // Only this window's cursor. Rust sends one "cursor" stream per window (pets
+  // and dock, each relative to its own window), but the global listen() of
+  // Tauri v2 receives events for every target: the other window's positions
+  // made this one think the mouse had left, so it flickered and lost clicks.
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  await getCurrentWebviewWindow().listen<{ x: number; y: number }>("cursor", (e) => {
     cursor = e.payload;
   });
   await listen("dismiss-resting", () => {
