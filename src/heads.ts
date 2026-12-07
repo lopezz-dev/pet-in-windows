@@ -40,6 +40,47 @@ export interface HeadOpts {
   /** A short one-off reaction: a hop when it finishes, a shake when it needs you.
    *  `age` is seconds since it started; it ends on its own. */
   react?: { kind: "done" | "alert"; age: number } | null;
+  /** The turn died (out of usage, API error): a skull instead of the head. */
+  dead?: boolean;
+}
+
+/** Dot and label colour of a dead session. */
+export const DEAD_COLOR = "#a8a29e";
+
+// Legend: o outline · w bone · s bone shadow · k sockets/nose · t teeth.
+const SKULL = [
+  "....oooooo....",
+  "..oowwwwwwoo..",
+  ".owwwwwwwwwso.",
+  ".owwwwwwwwwso.",
+  "owwwwwwwwwwwso",
+  "owwkkkwwkkkwso",
+  "owwkkkwwkkkwso",
+  "owwwwwkkwwwwso",
+  ".owwwwwwwwwso.",
+  "..oswtwtwtsso.",
+  "..owtwtwtwso..",
+  "...oooooooo...",
+];
+const BONE = "#ece6d6";
+const BONE_SHADOW = "#b8ad97";
+
+function drawSkull(ctx: CanvasRenderingContext2D, o: HeadOpts) {
+  const sc = Math.max(1, Math.round(o.scale));
+  // Slow float, and the sockets glow red now and then.
+  const dy = o.t % 2.8 < 1.4 ? 0 : 1;
+  const glow = o.t % 4.5 > 4.1;
+  const ox = Math.round(o.x) + PAD * sc;
+  const oy = Math.round(o.y) + (PAD + dy) * sc;
+  const fill: Record<string, string> = { o: OUTLINE, w: BONE, s: BONE_SHADOW, k: OUTLINE, t: BONE };
+  for (let r = 0; r < SKULL.length; r++) {
+    for (let c = 0; c < SKULL[r].length; c++) {
+      const code = SKULL[r][c];
+      if (code === ".") continue;
+      ctx.fillStyle = code === "k" && glow && r < 7 && (c === 4 || c === 9) ? "#ff5a5f" : fill[code];
+      ctx.fillRect(ox + c * sc, oy + r * sc, sc, sc);
+    }
+  }
 }
 
 /** How long each reaction lasts (s); callers can drop it afterwards. */
@@ -149,6 +190,7 @@ const spriteCache = new Map<string, string[][]>();
 
 /** Draws one head. Returns nothing; sizes are HEAD_W × HEAD_H × scale. */
 export function drawHead(ctx: CanvasRenderingContext2D, o: HeadOpts) {
+  if (o.dead) return drawSkull(ctx, o);
   const id = o.theme?.id ?? "";
   let grid = spriteCache.get(id);
   if (!grid) {

@@ -197,7 +197,7 @@ fn labels(q: &Value) -> Vec<String> {
 }
 
 /// The questions as the dock shows them, answerable or not.
-fn questions_of(input: &Value) -> Vec<Question> {
+pub(crate) fn questions_of(input: &Value) -> Vec<Question> {
     input
         .get("questions")
         .and_then(Value::as_array)
@@ -480,6 +480,9 @@ impl Hub {
                     if s.state == "working" && !s.activity.is_empty() {
                         a.activity = s.activity.clone();
                     }
+                    if a.state != "attention" {
+                        a.pending = None; // the transcript's guess is older than the hooks
+                    }
                 }
                 if a.name.is_empty() {
                     a.name = s.title.clone();
@@ -572,6 +575,7 @@ fn hook_agent(id: &str, s: &Session, now: u64) -> Agent {
         idle_ms: now.saturating_sub(s.last_ms),
         source: if s.source.is_empty() { source_of_entrypoint("") } else { s.source },
         pending: s.pending.as_ref().map(|r| r.info.clone()),
+        failure: String::new(),
     }
 }
 
@@ -654,6 +658,7 @@ mod tests {
             idle_ms,
             source: "claude-code",
             pending: None,
+            failure: String::new(),
         }
     }
 

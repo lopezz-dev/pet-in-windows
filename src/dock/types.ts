@@ -41,6 +41,8 @@ export interface Agent {
   idleMs: number;
   source?: Source;
   pending?: Pending | null;
+  /** Why the last turn died: "rate_limit" (out of usage) or another API error. */
+  failure?: string;
 }
 
 /** Older backends don't send `source`: it's deduced from `entrypoint`. */

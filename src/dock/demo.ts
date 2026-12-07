@@ -48,6 +48,11 @@ export function demoAgents(): Agent[] {
     mk("demo-think", "Revisar el diseño del dock", "pet-in-windows", "main", "claude-code", "thinking", ""),
     mk("demo-codex", "Tests del api-gateway", "api-gateway", "main", "codex", "working", "Run pnpm test"),
     mk("demo-db", "Migraciones de la base de datos", "my-webapp", "db/migrations", "claude-desktop", "waiting", "", { idleMs: 3 * 60_000 }),
+    mk("demo-limit", "Informe trimestral", "reports", "main", "claude-desktop", "waiting", "", {
+      failure: "rate_limit",
+      lastText: "You've hit your 5-hour limit · resets 4pm (Europe/Madrid)",
+      idleMs: 60_000,
+    }),
     mk("demo-gemini", "Traducir la documentación", "docs", "main", "gemini", "idle", "", { idleMs: 2 * 60_000 }),
     { ...mk("demo-sub", "", "pet-in-windows", "claude/dock-ui", "claude-code", "working", "Grep cursor_position"), kind: "sub", parentId: "demo-pet", agentType: "Explore" },
   ];

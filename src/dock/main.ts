@@ -7,7 +7,7 @@
 // the placement is simulated over the page (npm run dev → /dock.html).
 import "./dock.css";
 import { THEMES, themeOf } from "../art";
-import { HEAD_H, HEAD_W, REACT_TIME, STATE_COLORS, drawHead } from "../heads";
+import { DEAD_COLOR, HEAD_H, HEAD_W, REACT_TIME, STATE_COLORS, drawHead } from "../heads";
 import { DEFAULTS, applyAppearance, isTauri, loadSettings, nextAppearance, onSettings, saveSettings, type Appearance, type Settings } from "../settings";
 import { Demo } from "./demo";
 import { anchorFor, placeRect, type Anchor, type Rect } from "./layout";
@@ -74,9 +74,18 @@ function originLabel(a: Agent) {
 
 const needsYou = (a: Agent) => a.state === "attention" || !!a.pending;
 const resting = (a: Agent) => !needsYou(a) && (a.state === "waiting" || a.state === "idle");
-const dotColor = (a: Agent) => (a.pending?.kind === "question" ? QUESTION_COLOR : needsYou(a) ? STATE_COLOR.attention : STATE_COLOR[a.state]);
+/** The last turn died (out of usage, API error) and nothing is asked: a skull. */
+const dead = (a: Agent) => !!a.failure && !needsYou(a) && (a.state === "waiting" || a.state === "idle");
+const dotColor = (a: Agent) =>
+  a.pending?.kind === "question" ? QUESTION_COLOR : needsYou(a) ? STATE_COLOR.attention : dead(a) ? DEAD_COLOR : STATE_COLOR[a.state];
 
 function statusOf(a: Agent): [string, string] {
+  if (dead(a)) {
+    // "You've hit your 5-hour limit · resets 4pm (Europe/Madrid)" → "Vuelve a las 4pm (…)".
+    const resets = /resets\s+(?:at\s+)?(.+)$/i.exec(a.lastText)?.[1];
+    if (a.failure === "rate_limit") return ["Sin uso", resets ? `Vuelve a las ${resets}` : a.lastText];
+    return ["Error de la API", a.lastText];
+  }
   if (a.pending?.kind === "question") return ["Te pregunta", currentQuestion(a).q?.question ?? a.pending.summary];
   if (a.pending) return ["Necesita permiso", [a.pending.tool, a.pending.summary].filter(Boolean).join(" ")];
   switch (a.state) {
@@ -163,14 +172,16 @@ function setAgents(next: Agent[]) {
   for (const a of next) {
     if (a.kind !== "main") continue;
     const prev = prevState.get(a.id);
-    if (prev && prev !== a.state && a.state === "waiting" && (prev === "working" || prev === "thinking") && S.celebrate) {
+    // Dying isn't finishing: no confetti, no hop, no "Terminado" notice.
+    const finished = !!prev && prev !== a.state && a.state === "waiting" && (prev === "working" || prev === "thinking") && !a.failure;
+    if (finished && S.celebrate) {
       doneUntil.set(a.id, performance.now() + 6000);
       celebrateSoon.add(a.id);
       setTimeout(render, 6050);
     }
     if (a.state !== "waiting") doneUntil.delete(a.id);
     // Heads react to the moments that matter: finishing and needing you.
-    if (prev && prev !== a.state && a.state === "waiting" && (prev === "working" || prev === "thinking")) reactions.set(a.id, { kind: "done", at: performance.now() });
+    if (finished) reactions.set(a.id, { kind: "done", at: performance.now() });
     const need = needsYou(a);
     if (need && prevNeed.get(a.id) === false) reactions.set(a.id, { kind: "alert", at: performance.now() });
     prevNeed.set(a.id, need);
@@ -489,7 +500,7 @@ function drawHeads(now: number) {
     const r = a ? reactions.get(a.id) : undefined;
     const react = r ? { kind: r.kind, age: (now - r.at) / 1000 } : null;
     if (r && react && react.age > REACT_TIME[r.kind]) reactions.delete(a!.id);
-    drawHead(c, { theme: a ? themeFor(a) : themeOf(S.theme === "mix" ? "classic" : S.theme), color: a ? colorFor(a) : S.colorMode === "fixed" ? S.color : "#8d8d99", state, scale: sc, x: 0, y: 0, t: t + (a ? hash(a.id) % 7 : 0), react });
+    drawHead(c, { theme: a ? themeFor(a) : themeOf(S.theme === "mix" ? "classic" : S.theme), color: a ? colorFor(a) : S.colorMode === "fixed" ? S.color : "#8d8d99", state, scale: sc, x: 0, y: 0, t: t + (a ? hash(a.id) % 7 : 0), react, dead: !!a && dead(a) });
   }
 }
 
