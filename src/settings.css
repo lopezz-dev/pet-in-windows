@@ -299,6 +299,9 @@ footer {
   cursor: pointer;
 }
 .ghost:hover { border-color: var(--muted); }
+.ghost:disabled { opacity: 0.5; cursor: default; }
+.version { font-variant-numeric: tabular-nums; color: var(--accent); }
+#update-message.error { color: #ff7b86; }
 .saved {
   color: var(--muted);
   font-size: 12px;

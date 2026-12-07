@@ -126,14 +126,40 @@ Utilidades:
 
 ### Publicar una versión
 
-Sube la versión en `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json`, y luego:
-
 ```bash
-git tag v0.2.0 && git push origin v0.2.0
+npm run set-version -- 0.2.0
+git commit -am "chore: v0.2.0" && git tag v0.2.0 && git push origin HEAD v0.2.0
 ```
 
-GitHub Actions (`.github/workflows/release.yml`) compila el instalador y lo adjunta a una Release
-en borrador. Revísala y publícala desde GitHub.
+`set-version` cambia el número en `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock` y
+`tauri.conf.json`. GitHub Actions (`.github/workflows/release.yml`) compila el instalador, lo firma
+para el actualizador y lo deja con `latest.json` en una Release en borrador. Revísala y
+**publícala**: las apps instaladas solo ven las releases publicadas.
+
+### Actualizaciones automáticas
+
+La app mira `latest.json` de la última Release al arrancar y cada 6 horas (se puede apagar en
+Ajustes). Si hay versión nueva, lo dice una mascota, la bandeja ofrece **Instalar la versión… y
+reiniciar** y en Ajustes → Actualizaciones está el mismo botón. Nunca se instala sin tu clic.
+Solo acepta instaladores firmados con la clave del proyecto.
+
+Preparación (una vez):
+
+1. Genera la clave en tu PC (te pedirá una contraseña):
+   ```bash
+   npm run tauri signer generate -- -w ~/.tauri/pet-in-windows.key
+   ```
+2. Copia el contenido de `~/.tauri/pet-in-windows.key.pub` en `src-tauri/tauri.conf.json` →
+   `plugins.updater.pubkey`, y súbelo.
+3. En GitHub → Settings → Secrets and variables → Actions, crea `TAURI_SIGNING_PRIVATE_KEY` (el
+   contenido de `~/.tauri/pet-in-windows.key`) y `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+
+**Guarda la clave privada y su contraseña en un sitio seguro.** Si se pierden, las instalaciones que
+ya existen no podrán actualizarse nunca más (habría que reinstalar a mano). Sin la clave, el
+workflow de release se niega a compilar.
+
+Las versiones de desarrollo (`npm run tauri dev`) no se actualizan solas; para probarlo, usa
+`PET_UPDATER_DEBUG=1`.
 
 ## Ideas / hoja de ruta
 
@@ -142,7 +168,7 @@ en borrador. Revísala y publícala desde GitHub.
 - Clic en una mascota → enfocar la terminal o la ventana de esa sesión.
 - Más temáticas originales.
 - Soporte para otras IA de programación.
-- Instalador firmado y auto-actualización.
+- Instalador firmado (certificado de código, para quitar el aviso de SmartScreen).
 - Ocultarse con juegos a pantalla completa.
 - Soporte multi-monitor y barra de tareas en vertical.
 
