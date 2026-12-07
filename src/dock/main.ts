@@ -7,7 +7,7 @@
 // the placement is simulated over the page (npm run dev → /dock.html).
 import "./dock.css";
 import { THEMES, themeOf } from "../art";
-import { HEAD_H, HEAD_W, drawHead } from "../heads";
+import { HEAD_H, HEAD_W, STATE_COLORS, drawHead } from "../heads";
 import { DEFAULTS, isTauri, loadSettings, onSettings, saveSettings, type Settings } from "../settings";
 import { Demo } from "./demo";
 import { anchorFor, placeRect, type Anchor, type Rect } from "./layout";
@@ -24,14 +24,8 @@ const fx = $fx.getContext("2d")!;
 // ---------------------------------------------------------------------------
 // Look
 // ---------------------------------------------------------------------------
-const STATE_COLOR: Record<AgentState, string> = {
-  working: "#f5c542",
-  thinking: "#a78bfa",
-  waiting: "#4ade80",
-  attention: "#ff5a5f",
-  idle: "#6b7280",
-};
-const QUESTION_COLOR = "#a78bfa";
+const STATE_COLOR = STATE_COLORS;
+const QUESTION_COLOR = STATE_COLORS.thinking;
 
 const SOURCES: { id: Source; label: string; always: boolean }[] = [
   { id: "claude-code", label: "Claude Code", always: true },

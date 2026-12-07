@@ -1,6 +1,7 @@
 import "./bubbles.css";
 import "./settings.css";
 import { GLYPH_Z, THEMES, drawAlert, drawGlyph, drawPet, drawTarget, drawThought, themeOf, themePalette, type Pose, type ThemeDef } from "./art";
+import { HEAD_H, HEAD_W, drawHead, type HeadState } from "./heads";
 import { DEFAULTS, PRESET_COLORS, isTauri, loadSettings, onSettings, saveSettings, type Settings, type UpdateStatus } from "./settings";
 
 type PreviewState = "working" | "thinking" | "waiting" | "attention";
@@ -405,7 +406,39 @@ function frame(now: number) {
     ctx.globalAlpha = 1;
   }
   drawThemeCards();
+  drawHeadsPreview(theme, color);
   requestAnimationFrame(frame);
+}
+
+// Dock heads: the five states side by side, at 3×, with the current theme and colour.
+const headsCanvas = $<HTMLCanvasElement>("heads-preview");
+const hctx = headsCanvas.getContext("2d")!;
+const HEAD_STATES: HeadState[] = ["working", "thinking", "waiting", "attention", "sleep"];
+function drawHeadsPreview(theme: ThemeDef, color: string) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(headsCanvas.clientWidth * dpr);
+  const h = Math.round(headsCanvas.clientHeight * dpr);
+  if (!w || !h) return;
+  if (headsCanvas.width !== w || headsCanvas.height !== h) {
+    headsCanvas.width = w;
+    headsCanvas.height = h;
+  }
+  hctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  hctx.imageSmoothingEnabled = false;
+  hctx.clearRect(0, 0, w, h);
+  const sc = 3;
+  const cw = headsCanvas.clientWidth / HEAD_STATES.length;
+  for (const [i, state] of HEAD_STATES.entries()) {
+    drawHead(hctx, {
+      theme,
+      color,
+      state,
+      scale: sc,
+      x: cw * i + (cw - HEAD_W * sc) / 2,
+      y: (headsCanvas.clientHeight - HEAD_H * sc) / 2,
+      t: t + i * 0.9,
+    });
+  }
 }
 
 render();
