@@ -11,6 +11,7 @@
     "set-version": "node scripts/set-version.mjs"
   },
   "dependencies": {
+    "@fontsource/silkscreen": "^5.3.1",
     "@tauri-apps/api": "^2.13.0"
   },
   "devDependencies": {

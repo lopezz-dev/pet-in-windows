@@ -8,13 +8,14 @@
 import "./dock.css";
 import { THEMES, themeOf } from "../art";
 import { HEAD_H, HEAD_W, STATE_COLORS, drawHead } from "../heads";
-import { DEFAULTS, isTauri, loadSettings, onSettings, saveSettings, type Settings } from "../settings";
+import { DEFAULTS, applyAppearance, isTauri, loadSettings, nextAppearance, onSettings, saveSettings, type Appearance, type Settings } from "../settings";
 import { Demo } from "./demo";
 import { anchorFor, placeRect, type Anchor, type Rect } from "./layout";
 import { morph } from "./morph";
 import { sourceOf, type Agent, type AgentState, type Source } from "./types";
 
 let S: Settings = await loadSettings();
+applyAppearance(S.appearance);
 
 const $win = document.getElementById("win")!;
 const $dock = document.getElementById("dock")!;
@@ -179,8 +180,12 @@ function setAgents(next: Agent[]) {
 const head = (a: Agent | null, scale: number) =>
   `<canvas class="head" data-head="${a ? esc(a.id) : ""}" data-scale="${scale}" width="${HEAD_W * scale}" height="${HEAD_H * scale}" style="width:${HEAD_W * scale}px;height:${HEAD_H * scale}px" aria-hidden="true"></canvas>`;
 
-const btn = (label: string, act: string, id: string, cls = "", arg = "") =>
-  `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${esc(id)}"${arg ? ` data-arg="${esc(arg)}"` : ""}>${esc(label)}</button>`;
+const btn = (label: string, act: string, id: string, cls = "", arg = "", busy = false) =>
+  `<button type="button" class="btn ${cls}" data-act="${act}" data-id="${esc(id)}"${arg ? ` data-arg="${esc(arg)}"` : ""}${busy ? ` disabled aria-busy="true"` : ""}>${esc(label)}</button>`;
+
+/** Requests being answered: their buttons stay disabled so a double click can't send twice. */
+const sending = new Set<string>();
+const isSending = (a: Agent) => !!a.pending && sending.has(a.pending.requestId);
 
 function noteFor(id: string) {
   const n = notes.get(id);
@@ -189,12 +194,14 @@ function noteFor(id: string) {
 
 function permissionButtons(a: Agent) {
   if (!a.pending || a.pending.kind !== "permission") return btn("Ir a la conversación", "open", a.id, "primary");
-  return btn("Permitir", "allow", a.id, "primary") + btn("Siempre", "always", a.id) + btn("Denegar", "deny", a.id, "danger");
+  const b = isSending(a);
+  return btn("Permitir", "allow", a.id, "primary", "", b) + btn("Siempre", "always", a.id, "", "", b) + btn("Denegar", "deny", a.id, "danger", "", b);
 }
 
 function questionButtons(a: Agent) {
   const opts = a.pending?.options ?? [];
-  return opts.map((o, i) => btn(o, "answer", a.id, i === 0 ? "primary" : "", o)).join("") + btn("Responder en la app", "open", a.id);
+  const b = isSending(a);
+  return opts.map((o, i) => btn(o, "answer", a.id, i === 0 ? "primary" : "", o, b)).join("") + btn("Responder en la app", "open", a.id);
 }
 
 /** Requests and finished ones always show their buttons (as in the mockups);
@@ -253,6 +260,19 @@ function noticeCard(n: Notice) {
   </article>`;
 }
 
+const APPEARANCE_LABEL: Record<Appearance, string> = { system: "Tema: como Windows", light: "Tema: claro", dark: "Tema: oscuro" };
+const APPEARANCE_ICON: Record<Appearance, string> = {
+  system: `<rect x="2" y="3" width="12" height="8.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 3v8.5" stroke="currentColor" stroke-width="1.4"/><path d="M8 3h4.5A1.5 1.5 0 0 1 14 4.5v5.5A1.5 1.5 0 0 1 12.5 11.5H8z" fill="currentColor"/><path d="M5.5 14h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>`,
+  light: `<circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>`,
+  dark: `<path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>`,
+};
+/** Cycles system → light → dark; the icon shows the current choice. */
+function themeButton() {
+  const a = S.appearance;
+  const next = APPEARANCE_LABEL[nextAppearance(a)].replace("Tema: ", "");
+  return `<button type="button" class="icon" data-act="theme" aria-label="${APPEARANCE_LABEL[a]}. Cambiar a ${next}" title="${APPEARANCE_LABEL[a]} · clic: ${next}"><svg viewBox="0 0 16 16" aria-hidden="true">${APPEARANCE_ICON[a]}</svg></button>`;
+}
+
 function panel(shown: Agent[], hidden: number) {
   const present = new Set(shown.map(sourceOf));
   const chips = [{ id: "all" as const, label: "Todas" }, ...SOURCES.filter((s) => s.always || present.has(s.id))]
@@ -262,6 +282,7 @@ function panel(shown: Agent[], hidden: number) {
   const count = `${shown.length} activa${shown.length === 1 ? "" : "s"}${hidden ? ` · ${hidden} dormida${hidden === 1 ? "" : "s"} oculta${hidden === 1 ? "" : "s"}` : ""}`;
   return `<section class="panel" aria-label="Agentes">
     <div class="phead"><span class="ptitle">Agentes</span><span class="count">${count}</span>
+      ${themeButton()}
       <button type="button" class="icon${pinned ? " on" : ""}" data-act="pin" aria-pressed="${pinned}" aria-label="${pinned ? "Soltar" : "Fijar abierto"}" title="${pinned ? "Soltar" : "Fijar abierto"}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 2h4l-.5 4 2.5 2v1H4V8l2.5-2zM8 9v5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
       <button type="button" class="icon" data-act="settings" aria-label="Ajustes" title="Ajustes"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
     </div>
@@ -602,6 +623,11 @@ $stack.addEventListener("click", async (e) => {
       return render();
     case "settings":
       return openSettings();
+    case "theme":
+      S = { ...S, appearance: nextAppearance(S.appearance) };
+      applyAppearance(S.appearance);
+      render();
+      return saveSettings(S);
     case "filter":
       filter = id as Source | "all";
       return render();
@@ -631,11 +657,13 @@ $stack.addEventListener("click", async (e) => {
         answered.add(req);
         return setAgents(demo.snapshot());
       }
+      if (sending.has(req)) return;
+      sending.add(req);
+      render();
       const ok = act === "answer" ? await call("answer_question", { requestId: req, answer }, id) : await call("respond_permission", { requestId: req, decision: act }, id);
-      if (ok) {
-        answered.add(req);
-        render();
-      }
+      sending.delete(req);
+      if (ok) answered.add(req);
+      render();
       return;
     }
   }
@@ -645,6 +673,7 @@ $stack.addEventListener("click", async (e) => {
 // Wiring
 // ---------------------------------------------------------------------------
 onSettings((s) => {
+  applyAppearance(s.appearance);
   const moved = s.dockPosition !== S.dockPosition || JSON.stringify(s.dockOffset) !== JSON.stringify(S.dockOffset);
   S = s;
   if (moved && !isTauri) setAnchor(anchorFor(S.dockPosition, S.dockOffset, simArea()));
