@@ -1,6 +1,6 @@
 [package]
 name = "pet-in-windows"
-version = "0.3.0"
+version = "0.4.0"
 description = "Pixel-art pets on your taskbar that show what your Claude Code agents are doing"
 edition = "2021"
 license = "MIT"
