@@ -85,6 +85,8 @@ body {
 #dock {
   position: absolute;
   width: max-content;
+  /* Set by Rust when the fixed window had to be pulled inside the screen. */
+  translate: var(--dx, 0px) var(--dy, 0px);
 }
 #stack {
   display: flex;

@@ -335,10 +335,12 @@ function render() {
 /** Tell Rust (or the browser simulation) how big we are and where the pill is. */
 function report() {
   const r = $dock.getBoundingClientRect();
+  const w = $win.getBoundingClientRect();
   const p = $stack.querySelector(".pill")?.getBoundingClientRect();
   if (!p) return;
   const size = { w: Math.ceil(r.width), h: Math.ceil(r.height) };
-  const pillRect: Rect = { x: p.left - r.left, y: p.top - r.top, w: p.width, h: p.height };
+  // Relative to the window: in the app the window is a bigger, fixed frame.
+  const pillRect: Rect = { x: p.left - w.left, y: p.top - w.top, w: p.width, h: p.height };
   const key = JSON.stringify([size, pillRect, S.dockPosition, S.dockOffset]);
   if (key === lastSize) return;
   lastSize = key;
@@ -376,6 +378,8 @@ function reveal(seq: number) {
 }
 
 function setAnchor(a: Anchor) {
+  $dock.style.setProperty("--dx", `${a.dx ?? 0}px`);
+  $dock.style.setProperty("--dy", `${a.dy ?? 0}px`);
   if (a.ax === anchor.ax && a.ay === anchor.ay && a.vertical === anchor.vertical) return;
   anchor = a;
   lastHtml = ""; // vertical pill has a different markup
