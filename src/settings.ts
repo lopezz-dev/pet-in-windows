@@ -36,6 +36,8 @@ export interface Settings {
   celebrate: boolean; // "¡Listo!" + confetti when an agent finishes
   // Updates
   autoUpdate: boolean; // check GitHub Releases every few hours
+  // Integration
+  hooksEnabled: boolean; // our hooks are installed in ~/.claude/settings.json
 }
 
 export const PRESET_COLORS = [
@@ -71,6 +73,7 @@ export const DEFAULTS: Settings = {
   showSubagents: true,
   celebrate: true,
   autoUpdate: true,
+  hooksEnabled: false,
 };
 
 /** Mirror of `updates::Status` in src-tauri/src/updates.rs. */
@@ -82,6 +85,15 @@ export interface UpdateStatus {
   notes: string | null;
   progress: number | null;
   checkedAt: number | null;
+}
+
+/** Mirror of `HooksStatus` in src-tauri/src/main.rs. */
+export interface HooksStatus {
+  installed: boolean;
+  listening: boolean;
+  settingsPath: string;
+  exePath: string;
+  error: string | null;
 }
 
 export const isTauri = "__TAURI_INTERNALS__" in window;

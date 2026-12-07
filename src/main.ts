@@ -25,6 +25,18 @@ interface Agent {
   status: string;
   entrypoint: string;
   idleMs: number;
+  /** Which agent runs it (older backends don't send it). */
+  source?: "claude-code" | "claude-desktop" | "codex" | "gemini" | "other";
+  /** A permission prompt or question the dock can answer (from hooks). */
+  pending?: AgentPending | null;
+}
+
+interface AgentPending {
+  kind: "permission" | "question";
+  requestId: string;
+  tool: string;
+  summary: string;
+  options: string[];
 }
 
 let S: Settings = { ...DEFAULTS };

@@ -328,7 +328,9 @@ footer {
 .ghost:hover { border-color: var(--muted); }
 .ghost:disabled { opacity: 0.5; cursor: default; }
 .version { font-variant-numeric: tabular-nums; color: var(--accent); }
-#update-message.error { color: #ff7b86; }
+#update-message.error,
+#hooks-message.error { color: #ff7b86; }
+.help code { font-size: 11px; }
 .saved {
   color: var(--muted);
   font-size: 12px;
@@ -396,3 +398,4 @@ footer {
 .screen .custom-mark[hidden] { display: none; }
 button.small { font-size: 12px; padding: 4px 10px; }
 button.ghost.on { color: var(--text); border-color: var(--accent); }
+.integration-help { margin: 8px 0 0; line-height: 1.5; }

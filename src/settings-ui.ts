@@ -2,7 +2,7 @@ import "./bubbles.css";
 import "./settings.css";
 import { GLYPH_Z, THEMES, drawAlert, drawGlyph, drawPet, drawTarget, drawThought, themeOf, themePalette, type Pose, type ThemeDef } from "./art";
 import { HEAD_H, HEAD_W, drawHead, type HeadState } from "./heads";
-import { DEFAULTS, PRESET_COLORS, isTauri, loadSettings, onSettings, saveSettings, type Settings, type UpdateStatus } from "./settings";
+import { DEFAULTS, PRESET_COLORS, isTauri, loadSettings, onSettings, saveSettings, type HooksStatus, type Settings, type UpdateStatus } from "./settings";
 
 type PreviewState = "working" | "thinking" | "waiting" | "attention";
 
@@ -236,6 +236,41 @@ onSettings((s) => {
   S = s;
   render();
 });
+
+// ---------------------------------------------------------------------------
+// Integration (Claude Code hooks)
+// ---------------------------------------------------------------------------
+function renderHooks(h: HooksStatus) {
+  const msg = $("hooks-message");
+  const action = $<HTMLButtonElement>("hooks-action");
+  msg.textContent = h.error
+    ? h.error
+    : h.installed
+      ? h.listening
+        ? "Activados"
+        : "Activados, pero la app no pudo abrir el receptor local"
+      : "Desactivados: los estados se deducen de los archivos de Claude Code";
+  msg.classList.toggle("error", !!h.error || (h.installed && !h.listening));
+  msg.title = h.settingsPath;
+  action.textContent = h.installed ? "Desactivar" : "Activar";
+  action.disabled = false;
+}
+
+if (isTauri) {
+  const { invoke } = await import("@tauri-apps/api/core");
+  renderHooks(await invoke<HooksStatus>("hooks_status"));
+  $("hooks-action").addEventListener("click", async () => {
+    const action = $<HTMLButtonElement>("hooks-action");
+    action.disabled = true;
+    const current = await invoke<HooksStatus>("hooks_status");
+    const next = await invoke<HooksStatus>(current.installed ? "uninstall_hooks" : "install_hooks");
+    renderHooks(next);
+    if (!next.error) update({ hooksEnabled: next.installed });
+  });
+} else {
+  $("hooks-message").textContent = "Solo en la app instalada";
+  $<HTMLButtonElement>("hooks-action").disabled = true;
+}
 
 // ---------------------------------------------------------------------------
 // Updates

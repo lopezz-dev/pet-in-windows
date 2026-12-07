@@ -1,17 +1,22 @@
 // Hide the console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod claude_settings;
 mod dock;
+mod hook_ipc;
+mod hooks;
 mod sessions;
 mod updates;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow, WindowEvent};
 
 /// Height of the strip that sits on top of the taskbar, in logical pixels.
 const STRIP_HEIGHT: f64 = 200.0;
@@ -89,6 +94,80 @@ fn log_js(msg: String) {
     eprintln!("[web] {msg}");
 }
 
+// --- Hooks: live agent events and answers from the dock --------------------
+
+struct HookCtx {
+    hub: Arc<Mutex<hooks::Hub>>,
+    /// Pokes the agents loop so changes reach the UI at once.
+    wake: Sender<()>,
+    listening: bool,
+}
+
+#[tauri::command]
+fn respond_permission(ctx: State<HookCtx>, request_id: String, decision: String) -> Result<(), String> {
+    let res = ctx.hub.lock().map_err(|e| e.to_string())?.respond_permission(&request_id, &decision);
+    let _ = ctx.wake.send(());
+    res
+}
+
+#[tauri::command]
+fn answer_question(ctx: State<HookCtx>, request_id: String, answer: String) -> Result<(), String> {
+    let res = ctx.hub.lock().map_err(|e| e.to_string())?.answer_question(&request_id, &answer);
+    let _ = ctx.wake.send(());
+    res
+}
+
+#[tauri::command]
+fn dismiss_session(ctx: State<HookCtx>, id: String) -> Result<(), String> {
+    ctx.hub.lock().map_err(|e| e.to_string())?.dismiss(&id, hook_ipc::now_ms());
+    let _ = ctx.wake.send(());
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HooksStatus {
+    installed: bool,
+    listening: bool,
+    settings_path: String,
+    exe_path: String,
+    error: Option<String>,
+}
+
+fn exe_path() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(exe.to_string_lossy().to_string())
+}
+
+fn hooks_status_with(ctx: &HookCtx, error: Option<String>) -> HooksStatus {
+    let path = claude_settings::settings_path();
+    let exe = exe_path().unwrap_or_default();
+    HooksStatus {
+        installed: !exe.is_empty() && claude_settings::is_installed(&path, &exe),
+        listening: ctx.listening,
+        settings_path: path.to_string_lossy().to_string(),
+        exe_path: exe,
+        error,
+    }
+}
+
+#[tauri::command]
+fn hooks_status(ctx: State<HookCtx>) -> HooksStatus {
+    hooks_status_with(&ctx, None)
+}
+
+#[tauri::command]
+fn install_hooks(ctx: State<HookCtx>) -> HooksStatus {
+    let res = exe_path().and_then(|exe| claude_settings::install(&claude_settings::settings_path(), &exe));
+    hooks_status_with(&ctx, res.err())
+}
+
+#[tauri::command]
+fn uninstall_hooks(ctx: State<HookCtx>) -> HooksStatus {
+    let res = claude_settings::uninstall(&claude_settings::settings_path());
+    hooks_status_with(&ctx, res.err())
+}
+
 /// Stretch the window over the full width of the primary monitor, with its
 /// bottom edge touching the top of the taskbar (the bottom of the work area).
 fn place_window(win: &WebviewWindow) -> tauri::Result<()> {
@@ -142,8 +221,14 @@ fn track_cursor(win: WebviewWindow, on_tick: impl Fn(&WebviewWindow, u32) + Send
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `pet-in-windows --hook [--agent <name>]`: relay one hook event to the
+    // running app (see hook_ipc.rs) and exit. Never opens a window.
+    if args.iter().any(|a| a == "--hook") {
+        std::process::exit(hook_ipc::run_relay(&args));
+    }
     // `pet-in-windows --dump` prints what the pets would see and exits.
-    if std::env::args().any(|a| a == "--dump") {
+    if args.iter().any(|a| a == "--dump") {
         let agents = sessions::Scanner::new().scan();
         println!("{}", serde_json::to_string_pretty(&agents).unwrap_or_default());
         return;
@@ -157,6 +242,12 @@ fn main() {
             load_settings,
             save_settings,
             open_settings,
+            respond_permission,
+            answer_question,
+            dismiss_session,
+            hooks_status,
+            install_hooks,
+            uninstall_hooks,
             updates::update_status,
             updates::check_update,
             updates::install_update,
@@ -237,16 +328,49 @@ fn main() {
                 load_settings(app.clone()).get("autoUpdate").and_then(|v| v.as_bool()).unwrap_or(true)
             });
 
-            // --- Claude Code session watcher --------------------------------
+            // --- Hook receiver (127.0.0.1 + token) ----------------------------
+            let hub = Arc::new(Mutex::new(hooks::Hub::new()));
+            let (wake, woken) = channel::<()>();
+            let settings_app = app.handle().clone();
+            // Prompts only wait for an answer while a dock can show them.
+            let can_wait = Arc::new(move || {
+                load_settings(settings_app.clone()).get("view").and_then(|v| v.as_str()).unwrap_or("dock") != "pets"
+            });
+            let listening = match hook_ipc::start(hub.clone(), wake.clone(), can_wait) {
+                Ok(_) => true,
+                Err(e) => {
+                    eprintln!("hooks: receiver not started: {e}");
+                    false
+                }
+            };
+            // Keep our entries in ~/.claude/settings.json pointing at this exe
+            // (its path changes when the app is reinstalled elsewhere).
+            if load_settings(app.handle().clone()).get("hooksEnabled").and_then(|v| v.as_bool()) == Some(true) {
+                if let Ok(exe) = exe_path() {
+                    if let Err(e) = claude_settings::install(&claude_settings::settings_path(), &exe) {
+                        eprintln!("hooks: {e}");
+                    }
+                }
+            }
+            app.manage(HookCtx { hub: hub.clone(), wake, listening });
+
+            // --- Agent sessions: files on disk + hook events -------------------
             let handle = app.handle().clone();
             thread::spawn(move || {
                 let mut scanner = sessions::Scanner::new();
                 loop {
-                    let agents = scanner.scan();
+                    let scanned = scanner.scan();
+                    let agents = match hub.lock() {
+                        Ok(mut h) => h.merge(scanned, hook_ipc::now_ms()),
+                        Err(_) => scanned,
+                    };
+                    // Pets and dock get the same list.
                     for label in AGENT_WINDOWS {
                         let _ = handle.emit_to(label, "agents", &agents);
                     }
-                    thread::sleep(Duration::from_millis(1000));
+                    // Next scan in a second, or right away when a hook event arrives.
+                    let _ = woken.recv_timeout(Duration::from_millis(1000));
+                    while woken.try_recv().is_ok() {}
                 }
             });
 
@@ -262,6 +386,11 @@ fn main() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Pet in Windows");
+        .build(tauri::generate_context!())
+        .expect("error while running Pet in Windows")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                hook_ipc::remove_endpoint();
+            }
+        });
 }
