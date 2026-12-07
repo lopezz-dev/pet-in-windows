@@ -11,6 +11,7 @@ import { HEAD_H, HEAD_W, STATE_COLORS, drawHead } from "../heads";
 import { DEFAULTS, isTauri, loadSettings, onSettings, saveSettings, type Settings } from "../settings";
 import { Demo } from "./demo";
 import { anchorFor, placeRect, type Anchor, type Rect } from "./layout";
+import { morph } from "./morph";
 import { sourceOf, type Agent, type AgentState, type Source } from "./types";
 
 let S: Settings = await loadSettings();
@@ -296,11 +297,9 @@ function render() {
   const html = top + pill(shown);
   $win.className = `ax-${anchor.ax} ay-${anchor.ay}${anchor.vertical ? " vertical" : ""}${expanded ? " expanded" : ""}`;
   if (html !== lastHtml) {
-    // Keep the list's scroll position across refreshes.
-    const scroll = $stack.querySelector(".rows")?.scrollTop ?? 0;
-    $stack.innerHTML = html;
-    const rows = $stack.querySelector(".rows");
-    if (rows) rows.scrollTop = scroll;
+    // Patch in place: replacing the nodes lost clicks (see morph.ts). It also
+    // keeps the list's scroll position, hover and focus across refreshes.
+    morph($stack, html);
     lastHtml = html;
     for (const id of celebrateSoon) confetti(id);
     celebrateSoon.clear();
@@ -551,6 +550,12 @@ $stack.addEventListener("contextmenu", (e) => {
 });
 
 async function openSettings() {
+  // The dock is always on top: left open (pinned), it covered the Settings
+  // window it had just opened. Fold it; it opens again on the next hover.
+  pinned = false;
+  hover = false;
+  hoverLock = true;
+  render();
   if (isTauri) {
     const { invoke } = await import("@tauri-apps/api/core");
     invoke("open_settings");
