@@ -22,7 +22,7 @@ export interface Settings {
   bubbleDetail: boolean;
   // Behaviour
   zone: Zone;
-  idleMinutes: number; // how long a finished session stays on screen
+  idleMinutes: number; // how long a finished session stays on screen (0 = right after celebrating)
   showAllOpen: boolean; // also show sessions that were already idle at start
   maxPets: number;
   showSubagents: boolean;
@@ -53,7 +53,7 @@ export const DEFAULTS: Settings = {
   bubbleAccent: "#d97757",
   bubbleDetail: true,
   zone: "right",
-  idleMinutes: 15,
+  idleMinutes: 5,
   showAllOpen: false,
   maxPets: 6,
   showSubagents: true,
