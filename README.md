@@ -27,6 +27,23 @@ Las dormidas se vuelven transparentes cuando el ratón se acerca, para que veas 
 La bombilla de las antenas (o la linterna del casco) también indica el estado por color. Fuera de las mascotas la ventana
 deja pasar los clics, así que no estorba.
 
+## Dock
+
+Por defecto las conversaciones viven en un **dock**: una píldora pequeña junto a la bandeja con la cabeza
+de cada mascota y un punto de estado, así no tapan botones de la barra de tareas.
+
+| Gesto | Qué pasa |
+| --- | --- |
+| Ratón quieto sobre la píldora | Se despliega la lista: filtros por origen (Claude Code, Claude Desktop, Codex…), proyecto, rama, qué hace y acciones |
+| Clic en la píldora | Lo deja abierto (otro clic lo cierra) |
+| Arrastrar la píldora | Lo mueves donde quieras y se recuerda |
+| Clic derecho | Abre los ajustes |
+
+Los avisos salen del propio dock, apilados por prioridad: permiso, pregunta con opciones y «terminado»
+(con confeti, si celebrar está activado, y se pliega a los 6 s). En **Ajustes → Vista** eliges dock,
+mascotas paseando (el modo clásico) o ambos, y la posición: abajo a la derecha o a la izquierda, arriba al
+centro, en un lateral o personalizada.
+
 ## Descargar
 
 1. Ve a [**Releases**](../../releases/latest) y baja `Pet.in.Windows_x.y.z_x64-setup.exe`.
@@ -35,9 +52,10 @@ deja pasar los clics, así que no estorba.
 3. Aparecerá un icono en la bandeja del sistema. Abre una conversación de
    [Claude Code](https://claude.com/claude-code) (terminal, IDE o app de escritorio) y verás su mascota.
 
-Requisitos: Windows 10/11 y Claude Code. Por ahora solo funciona con Claude Code: lee los
-archivos que Claude Code guarda en `~/.claude`, sin red ni cuentas. Para soportar otras IA hay que
-añadir un lector nuevo en `src-tauri/src/sessions.rs`, y los PR son bienvenidos.
+Requisitos: Windows 10/11 y Claude Code. Sin configurar nada, lee los archivos que Claude Code
+guarda en `~/.claude`, sin red ni cuentas. Con la [integración por hooks](#integración-hooks) los
+estados son exactos y puedes responder permisos desde el dock; Codex y Gemini CLI también pueden
+avisar a la app (ver más abajo).
 
 > Proyecto de la comunidad, sin relación con Anthropic.
 
@@ -97,11 +115,78 @@ guarda solo, en `%APPDATA%/dev.petinwindows.app/settings.json`:
 - **Comportamiento:** zona de paseo, cuánto tiempo siguen visibles las terminadas, máximo de mascotas,
   subagentes y celebración.
 
+## Integración (hooks)
+
+Opcional y desactivada por defecto: **Ajustes → Integración → Activar**. La app añade sus hooks a
+`~/.claude/settings.json` (o `$CLAUDE_CONFIG_DIR/settings.json`) y desde entonces Claude Code le avisa
+de cada paso: empieza a trabajar, usa una herramienta, pide permiso, termina o se cierra.
+
+- **Estados exactos y al momento**, en vez de deducirlos de los transcripts. Si los hooks no dicen nada
+  (por ejemplo, al interrumpir con `Esc`), manda lo que se lee de los archivos, como siempre.
+- **Sin mascotas fantasma:** cuando Claude Code se cierra (`SessionEnd`), la conversación desaparece.
+- **Permisos desde el dock:** Permitir, Siempre o Denegar. «Siempre» guarda la regla que propone el
+  propio Claude Code; si no propone ninguna, permite ese comando (o esa herramienta) hasta que acabe la
+  sesión. También se pueden responder las preguntas con opciones (`AskUserQuestion` con una sola pregunta).
+- **Si nadie responde en 45 s**, o si la app está cerrada o en el modo clásico de mascotas, el hook
+  sale sin decidir y Claude Code pregunta en la terminal como siempre. El hook nunca bloquea ni rompe
+  Claude Code: cualquier fallo es «sin decisión».
+
+Cómo se instala: cada evento ejecuta `pet-in-windows.exe --hook` (la ruta del ejecutable instalado, en
+forma `command` + `args`, sin shell; requiere Claude Code 2.1.139 o posterior). Se fusiona con lo que ya
+tengas, sin tocar nada tuyo, con una copia `settings.json.pet-in-windows-<fecha>.bak` antes de cada cambio.
+Es idempotente, y al desactivar se quitan solo las entradas de Pet in Windows. Si mueves o reinstalas la
+app, al arrancar se actualiza la ruta.
+
+Seguridad: el ejecutable reenvía el evento a la app por `127.0.0.1` (puerto aleatorio) con un token
+aleatorio que se regenera en cada arranque y se guarda en `%APPDATA%/dev.petinwindows.app/hook-endpoint.json`,
+que solo puede leer tu usuario. Sin el token, la app descarta la petición. Los textos de tus prompts no se
+escriben en ningún log.
+
+### Codex CLI
+
+Codex puede ejecutar un programa al terminar cada turno con
+[`notify`](https://developers.openai.com/codex/config-advanced#notifications) (hoy solo envía
+`agent-turn-complete`, como argumento JSON). En `~/.codex/config.toml`, con la ruta de tu ejecutable
+(es la que la app pone en sus entradas de `~/.claude/settings.json` al activar la integración):
+
+```toml
+notify = ['C:\Ruta\a\Pet in Windows\pet-in-windows.exe', '--hook', '--agent', 'codex']
+```
+
+Con eso la conversación aparece en el dock como «terminada» después de cada turno. Codex también tiene
+hooks al estilo de Claude Code (`~/.codex/hooks.json`), pero su formato no está verificado con esta app;
+de momento no se instalan solos y no hay permisos desde el dock para Codex.
+
+### Gemini CLI
+
+Gemini CLI tiene [hooks](https://github.com/google-gemini/gemini-cli/blob/main/docs/hooks/reference.md)
+con JSON por stdin. La app entiende `SessionStart`, `BeforeAgent`, `BeforeTool`, `AfterTool`,
+`AfterAgent`, `Notification` y `SessionEnd`. Hay que añadirlos a mano en `~/.gemini/settings.json`, por
+ejemplo:
+
+```json
+{
+  "hooks": {
+    "BeforeTool": [{ "hooks": [{ "type": "command", "command": "\"C:\\Ruta\\a\\Pet in Windows\\pet-in-windows.exe\" --hook --agent gemini", "timeout": 5000 }] }],
+    "AfterAgent": [{ "hooks": [{ "type": "command", "command": "\"C:\\Ruta\\a\\Pet in Windows\\pet-in-windows.exe\" --hook --agent gemini", "timeout": 5000 }] }]
+  }
+}
+```
+
+(y lo mismo para el resto de eventos). No está probado en Windows: `command` es una línea de shell y la
+documentación no dice qué shell usa Gemini allí, así que puede que haga falta ajustar las comillas. Los
+permisos de Gemini se ven en el dock («te necesita»), pero se responden en la terminal.
+
+Cualquier otro agente que pueda ejecutar un comando con JSON por stdin (con `session_id` y
+`hook_event_name` como Claude Code) puede usar `--hook --agent <nombre>`; aparecerá con origen «otro».
+
 ## Stack
 
 - [Tauri v2](https://tauri.app) (Rust + WebView2): ventana transparente, siempre encima,
   clic-a-través e icono en la bandeja.
 - `src-tauri/src/sessions.rs`: lector de sesiones → estados.
+- `src-tauri/src/hooks.rs`: eventos de los hooks y su fusión con lo que lee `sessions.rs`;
+  `hook_ipc.rs`: receptor local y relé `--hook`; `claude_settings.rs`: instala y quita los hooks.
 - `src/art.ts`: pixel art **procedural**. El cuerpo se rasteriza (squircle, contorno, rampa de 3 tonos
   con desplazamiento de matiz, barriga y brillo), así que cualquier color funciona y el squash & stretch
   es solo cambiar el tamaño. Cara, patas, antenas, casco y pico se colocan píxel a píxel.
@@ -121,6 +206,7 @@ npm run tauri build      # instalador NSIS en src-tauri/target/release/bundle
 Utilidades:
 
 - `src-tauri/target/debug/pet-in-windows.exe --dump`: imprime en JSON los agentes que vería la app.
+- `pet-in-windows.exe --hook [--agent <nombre>]`: el relé que ejecutan los hooks (lee el evento por stdin).
 - `PET_DEBUG=1 npm run tauri dev`: registra la posición del cursor.
 - Bandeja del sistema → **Modo demo**: mascotas falsas que van rotando entre todos los estados.
 

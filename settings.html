@@ -21,10 +21,42 @@
           <button data-state="waiting">Duerme</button>
           <button data-state="attention">Te necesita</button>
         </div>
+        <div class="heads-preview">
+          <span class="heads-label">Cabezas del dock</span>
+          <canvas id="heads-preview" aria-label="Cabezas del dock en sus cinco estados"></canvas>
+          <div class="heads-states" aria-hidden="true"><span>Trabaja</span><span>Piensa</span><span>Terminó</span><span>Permiso</span><span>Duerme</span></div>
+        </div>
         <p class="hint">Pasa el ratón por una mascota para ver su bocadillo · clic para fijarlo · clic derecho abre estos ajustes.</p>
       </aside>
 
       <section class="form">
+        <fieldset>
+          <legend>Vista</legend>
+          <div class="row">
+            <label>Qué se ve<small>El dock reúne las conversaciones en un panel; las mascotas pasean por la barra</small></label>
+            <div class="seg" id="view">
+              <button data-v="dock">Dock</button>
+              <button data-v="pets">Mascotas</button>
+              <button data-v="both">Ambos</button>
+            </div>
+          </div>
+          <div class="row dockpos-row" id="dockpos-row">
+            <label>Posición del dock<small id="dockpos-help">También puedes arrastrarlo: se queda donde lo sueltes</small></label>
+            <div class="dockpos">
+              <div class="screen" id="dockpos" role="radiogroup" aria-label="Posición del dock">
+                <button data-v="top-center" class="spot h" role="radio" aria-label="Arriba al centro" title="Arriba al centro"></button>
+                <button data-v="left" class="spot v" role="radio" aria-label="Lateral izquierdo" title="Lateral izquierdo"></button>
+                <button data-v="right" class="spot v" role="radio" aria-label="Lateral derecho" title="Lateral derecho"></button>
+                <button data-v="bottom-left" class="spot h" role="radio" aria-label="Abajo a la izquierda" title="Abajo a la izquierda"></button>
+                <button data-v="bottom-right" class="spot h" role="radio" aria-label="Abajo a la derecha" title="Abajo a la derecha"></button>
+                <span class="spot h custom-mark" id="dockpos-custom" aria-hidden="true"></span>
+                <span class="taskbar" aria-hidden="true"></span>
+              </div>
+              <button type="button" class="ghost small" id="dockpos-custom-btn" aria-pressed="false">Personalizada</button>
+            </div>
+          </div>
+        </fieldset>
+
         <fieldset>
           <legend>Mascota</legend>
 
@@ -125,6 +157,17 @@
             <label for="autoUpdate">Buscar actualizaciones automáticamente<small>cada 6 horas; instalar siempre lo decides tú</small></label>
             <input id="autoUpdate" type="checkbox" class="toggle" />
           </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Integración</legend>
+          <div class="row">
+            <label>Hooks de Claude Code<small id="hooks-message" aria-live="polite"></small></label>
+            <button id="hooks-action" class="ghost" type="button">Activar</button>
+          </div>
+          <p class="help integration-help">Estados exactos al momento, avisos de permisos que puedes responder desde el dock y
+            conversaciones que desaparecen en cuanto se cierran. Se añaden a tu <code>settings.json</code> de Claude Code
+            (con copia de seguridad) sin tocar lo demás, y al desactivar se quita solo lo nuestro.</p>
         </fieldset>
 
         <footer>

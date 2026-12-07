@@ -1,7 +1,8 @@
 import "./bubbles.css";
 import "./settings.css";
 import { GLYPH_Z, THEMES, drawAlert, drawGlyph, drawPet, drawTarget, drawThought, themeOf, themePalette, type Pose, type ThemeDef } from "./art";
-import { DEFAULTS, PRESET_COLORS, isTauri, loadSettings, onSettings, saveSettings, type Settings, type UpdateStatus } from "./settings";
+import { HEAD_H, HEAD_W, drawHead, type HeadState } from "./heads";
+import { DEFAULTS, PRESET_COLORS, isTauri, loadSettings, onSettings, saveSettings, type HooksStatus, type Settings, type UpdateStatus } from "./settings";
 
 type PreviewState = "working" | "thinking" | "waiting" | "attention";
 
@@ -159,8 +160,47 @@ function drawThemeCards() {
   }
 }
 
+// Dock position: five spots on a tiny screen, plus "custom" (set by dragging the dock).
+{
+  $("dockpos").addEventListener("click", (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button.spot");
+    if (b?.dataset.v) update({ dockPosition: b.dataset.v as Settings["dockPosition"] });
+  });
+  // Without a saved spot yet, "custom" behaves like bottom-right until you drag the dock.
+  $("dockpos-custom-btn").addEventListener("click", () => update({ dockPosition: "custom" }));
+}
+function renderDockPosition() {
+  const custom = S.dockPosition === "custom";
+  $("dockpos-row").classList.toggle("off", S.view === "pets");
+  // "Custom" with nothing saved yet behaves like bottom-right.
+  const shown = custom && !S.dockOffset ? "bottom-right" : S.dockPosition;
+  for (const b of $("dockpos").querySelectorAll<HTMLButtonElement>("button.spot")) {
+    const on = b.dataset.v === shown;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-checked", String(on));
+  }
+  const btn = $("dockpos-custom-btn");
+  btn.classList.toggle("on", custom);
+  btn.setAttribute("aria-pressed", String(custom));
+  const mark = $("dockpos-custom");
+  const o = custom ? S.dockOffset : null;
+  mark.hidden = !o;
+  if (o) {
+    // Preview of the saved spot (the screen's size is close enough to the work area).
+    mark.style.left = `${Math.max(14, Math.min(86, (o.x / screen.availWidth) * 100))}%`;
+    mark.style.top = `${Math.max(8, Math.min(80, (o.y / screen.availHeight) * 100))}%`;
+  }
+  $("dockpos-help").textContent = custom
+    ? S.dockOffset
+      ? "Donde lo soltaste. Arrástralo para moverlo otra vez"
+      : "Arrastra el dock por la píldora y suéltalo donde quieras"
+    : "También puedes arrastrarlo: se queda donde lo sueltes";
+}
+
 const renderers = [
   renderThemes,
+  segmented("view", "view"),
+  renderDockPosition,
   segmented("colorMode", "colorMode"),
   segmented("bubbleStyle", "bubbleStyle"),
   segmented("bubbleSize", "bubbleSize"),
@@ -196,6 +236,41 @@ onSettings((s) => {
   S = s;
   render();
 });
+
+// ---------------------------------------------------------------------------
+// Integration (Claude Code hooks)
+// ---------------------------------------------------------------------------
+function renderHooks(h: HooksStatus) {
+  const msg = $("hooks-message");
+  const action = $<HTMLButtonElement>("hooks-action");
+  msg.textContent = h.error
+    ? h.error
+    : h.installed
+      ? h.listening
+        ? "Activados"
+        : "Activados, pero la app no pudo abrir el receptor local"
+      : "Desactivados: los estados se deducen de los archivos de Claude Code";
+  msg.classList.toggle("error", !!h.error || (h.installed && !h.listening));
+  msg.title = h.settingsPath;
+  action.textContent = h.installed ? "Desactivar" : "Activar";
+  action.disabled = false;
+}
+
+if (isTauri) {
+  const { invoke } = await import("@tauri-apps/api/core");
+  renderHooks(await invoke<HooksStatus>("hooks_status"));
+  $("hooks-action").addEventListener("click", async () => {
+    const action = $<HTMLButtonElement>("hooks-action");
+    action.disabled = true;
+    const current = await invoke<HooksStatus>("hooks_status");
+    const next = await invoke<HooksStatus>(current.installed ? "uninstall_hooks" : "install_hooks");
+    renderHooks(next);
+    if (!next.error) update({ hooksEnabled: next.installed });
+  });
+} else {
+  $("hooks-message").textContent = "Solo en la app instalada";
+  $<HTMLButtonElement>("hooks-action").disabled = true;
+}
 
 // ---------------------------------------------------------------------------
 // Updates
@@ -366,7 +441,39 @@ function frame(now: number) {
     ctx.globalAlpha = 1;
   }
   drawThemeCards();
+  drawHeadsPreview(theme, color);
   requestAnimationFrame(frame);
+}
+
+// Dock heads: the five states side by side, at 3×, with the current theme and colour.
+const headsCanvas = $<HTMLCanvasElement>("heads-preview");
+const hctx = headsCanvas.getContext("2d")!;
+const HEAD_STATES: HeadState[] = ["working", "thinking", "waiting", "attention", "sleep"];
+function drawHeadsPreview(theme: ThemeDef, color: string) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(headsCanvas.clientWidth * dpr);
+  const h = Math.round(headsCanvas.clientHeight * dpr);
+  if (!w || !h) return;
+  if (headsCanvas.width !== w || headsCanvas.height !== h) {
+    headsCanvas.width = w;
+    headsCanvas.height = h;
+  }
+  hctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  hctx.imageSmoothingEnabled = false;
+  hctx.clearRect(0, 0, w, h);
+  const sc = 3;
+  const cw = headsCanvas.clientWidth / HEAD_STATES.length;
+  for (const [i, state] of HEAD_STATES.entries()) {
+    drawHead(hctx, {
+      theme,
+      color,
+      state,
+      scale: sc,
+      x: cw * i + (cw - HEAD_W * sc) / 2,
+      y: (headsCanvas.clientHeight - HEAD_H * sc) / 2,
+      t: t + i * 0.9,
+    });
+  }
 }
 
 render();

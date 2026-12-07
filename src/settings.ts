@@ -5,8 +5,15 @@
 
 export type BubbleStyle = "pixel" | "comic" | "dark" | "glass";
 export type Zone = "all" | "left" | "center" | "right";
+export type View = "dock" | "pets" | "both";
+export type DockPosition = "bottom-right" | "bottom-left" | "top-center" | "left" | "right" | "custom";
 
 export interface Settings {
+  // View: the dock, the classic pets walking on the taskbar, or both
+  view: View;
+  dockPosition: DockPosition;
+  /** Centre of the dragged pill, relative to the work area (logical px); used with "custom". */
+  dockOffset: { x: number; y: number } | null;
   // Pet
   theme: string; // a ThemeId from art.ts, or "mix" (one per session)
   colorMode: "auto" | "fixed";
@@ -29,6 +36,8 @@ export interface Settings {
   celebrate: boolean; // "¡Listo!" + confetti when an agent finishes
   // Updates
   autoUpdate: boolean; // check GitHub Releases every few hours
+  // Integration
+  hooksEnabled: boolean; // our hooks are installed in ~/.claude/settings.json
 }
 
 export const PRESET_COLORS = [
@@ -43,6 +52,9 @@ export const PRESET_COLORS = [
 ];
 
 export const DEFAULTS: Settings = {
+  view: "dock",
+  dockPosition: "bottom-right",
+  dockOffset: null,
   theme: "classic",
   colorMode: "auto",
   color: "#d97757",
@@ -61,6 +73,7 @@ export const DEFAULTS: Settings = {
   showSubagents: true,
   celebrate: true,
   autoUpdate: true,
+  hooksEnabled: false,
 };
 
 /** Mirror of `updates::Status` in src-tauri/src/updates.rs. */
@@ -72,6 +85,15 @@ export interface UpdateStatus {
   notes: string | null;
   progress: number | null;
   checkedAt: number | null;
+}
+
+/** Mirror of `HooksStatus` in src-tauri/src/main.rs. */
+export interface HooksStatus {
+  installed: boolean;
+  listening: boolean;
+  settingsPath: string;
+  exePath: string;
+  error: string | null;
 }
 
 export const isTauri = "__TAURI_INTERNALS__" in window;

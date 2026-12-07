@@ -57,6 +57,30 @@ pub struct Agent {
     /// Time since the session last did anything: the transcript's age, or since
     /// the registry says it went idle, whichever is longer.
     pub idle_ms: u64,
+    /// Which agent runs the session: claude-code | claude-desktop | codex | gemini | other.
+    pub source: &'static str,
+    /// A question or permission prompt the dock can answer (filled from hooks).
+    pub pending: Option<Pending>,
+}
+
+/// Something the agent is waiting on that the dock can answer.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Pending {
+    pub kind: &'static str, // "permission" | "question"
+    pub request_id: String,
+    pub tool: String,
+    pub summary: String,
+    pub options: Vec<String>,
+}
+
+/// `source` from the registry's `entrypoint`.
+pub fn source_of_entrypoint(entrypoint: &str) -> &'static str {
+    if entrypoint == "claude-desktop" {
+        "claude-desktop"
+    } else {
+        "claude-code"
+    }
 }
 
 /// One entry of `~/.claude/sessions/<pid>.json`.
@@ -154,6 +178,7 @@ impl Scanner {
             a.name = l.name.clone();
             a.status = l.status.clone();
             a.entrypoint = l.entrypoint.clone();
+            a.source = source_of_entrypoint(&l.entrypoint);
             // A conversation that just reopened (desktop app) has an old transcript;
             // one that went idle long ago may still get a stray write. Either way the
             // longer of the two is how long it has really been resting.
@@ -350,6 +375,8 @@ fn build_agent(
         status: String::new(),
         entrypoint: String::new(),
         idle_ms: age.as_millis() as u64,
+        source: "claude-code",
+        pending: None,
     }
 }
 
@@ -451,7 +478,7 @@ fn user_text(f: &mut Facts, t: &str) {
 }
 
 /// Short human description of a tool call, e.g. "Edit main.rs".
-fn describe(name: &str, input: &Value) -> String {
+pub(crate) fn describe(name: &str, input: &Value) -> String {
     let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
     let base = |p: &str| {
         Path::new(p).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()
@@ -474,7 +501,7 @@ fn describe(name: &str, input: &Value) -> String {
 
 /// Repo folder name; for worktrees (`<repo>/.claude/worktrees/<name>`) the repo
 /// name is far more useful than the random worktree name (the branch shows anyway).
-fn project_name(cwd: &str) -> Option<String> {
+pub(crate) fn project_name(cwd: &str) -> Option<String> {
     let parts: Vec<&str> = cwd.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
     if let Some(i) = parts.windows(2).position(|w| w[0] == ".claude" && w[1] == "worktrees") {
         if i > 0 {
@@ -590,7 +617,7 @@ fn pid_alive(_pid: u32, _started_at: u64, _proc_start: &str) -> bool {
     true
 }
 
-fn claude_dir() -> PathBuf {
+pub(crate) fn claude_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
         return PathBuf::from(dir);
     }
@@ -607,7 +634,7 @@ fn stem(p: &Path) -> String {
     p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
 }
 
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     let one_line = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if one_line.chars().count() <= max {
         one_line

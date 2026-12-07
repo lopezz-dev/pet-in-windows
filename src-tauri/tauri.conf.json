@@ -22,7 +22,23 @@
         "skipTaskbar": true,
         "resizable": false,
         "shadow": false,
-        "focus": false
+        "focus": false,
+        "visible": false
+      },
+      {
+        "label": "dock",
+        "title": "Pet in Windows · Dock",
+        "url": "dock.html",
+        "width": 220,
+        "height": 48,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "focus": false,
+        "visible": false
       },
       {
         "label": "settings",
