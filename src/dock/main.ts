@@ -44,11 +44,13 @@ function hash(s: string) {
   return h >>> 0;
 }
 /** Same theme and colour as the agent's pet (src/main.ts). */
-const themeFor = (a: Agent) => (S.theme === "mix" ? THEMES[(hash(a.id) >>> 3) % THEMES.length] : themeOf(S.theme));
+/** Subagents look like their parent (as the small pets do). */
+const lookKey = (a: Agent) => (a.kind === "sub" ? (a.parentId ?? a.id) : a.id);
+const themeFor = (a: Agent) => (S.theme === "mix" ? THEMES[(hash(lookKey(a)) >>> 3) % THEMES.length] : themeOf(S.theme));
 function colorFor(a: Agent) {
   if (S.colorMode === "fixed") return S.color;
   const list = S.autoColors.length ? S.autoColors : DEFAULTS.autoColors;
-  return list[hash(a.id) % list.length];
+  return list[hash(lookKey(a)) % list.length];
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
@@ -73,11 +75,18 @@ function originLabel(a: Agent) {
 }
 
 const needsYou = (a: Agent) => a.state === "attention" || !!a.pending;
-const resting = (a: Agent) => !needsYou(a) && (a.state === "waiting" || a.state === "idle");
+/** A nested session waiting for its creator's answer (not yours). */
+const asks = (a: Agent) => !!a.asking && !needsYou(a) && (a.state === "waiting" || a.state === "idle");
+const isSub = (a: Agent) => a.kind === "sub";
+function parentName(a: Agent) {
+  const p = input.find((x) => x.id === a.parentId);
+  return p ? clip(p.name || p.project || "su creadora", 28) : "su creadora";
+}
+const resting = (a: Agent) => !needsYou(a) && !asks(a) && (a.state === "waiting" || a.state === "idle");
 /** The last turn died (out of usage, API error) and nothing is asked: a skull. */
 const dead = (a: Agent) => !!a.failure && !needsYou(a) && (a.state === "waiting" || a.state === "idle");
 const dotColor = (a: Agent) =>
-  a.pending?.kind === "question" ? QUESTION_COLOR : needsYou(a) ? STATE_COLOR.attention : dead(a) ? DEAD_COLOR : STATE_COLOR[a.state];
+  a.pending?.kind === "question" || asks(a) ? QUESTION_COLOR : needsYou(a) ? STATE_COLOR.attention : dead(a) ? DEAD_COLOR : STATE_COLOR[a.state];
 
 function statusOf(a: Agent): [string, string] {
   if (dead(a)) {
@@ -87,6 +96,7 @@ function statusOf(a: Agent): [string, string] {
     return ["Error de la API", a.lastText];
   }
   if (a.pending?.kind === "question") return ["Te pregunta", currentQuestion(a).q?.question ?? a.pending.summary];
+  if (asks(a)) return ["Le pregunta", `«${clip(a.asking!, 110)}»`];
   if (a.pending) return ["Necesita permiso", [a.pending.tool, a.pending.summary].filter(Boolean).join(" ")];
   switch (a.state) {
     case "attention":
@@ -136,10 +146,13 @@ const notes = new Map<string, { text: string; until: number }>();
 
 const PRIORITY = (a: Agent) => (needsYou(a) ? 0 : a.state === "working" || a.state === "thinking" ? 1 : a.state === "waiting" ? 2 : 3);
 
-/** Same rules as the pets: active ones, plus finished ones for `idleMinutes`. */
+/** Same rules as the pets: active ones, plus finished ones for `idleMinutes`.
+ *  `shown` is every visible conversation, nested ones included; `top` the
+ *  ones listed at the top level (a nested one whose creator is visible goes
+ *  under it, in `kids`). */
 function lists() {
   const all = input.filter((a) => a.kind === "main");
-  for (const a of all) if (a.state === "working" || a.state === "thinking" || needsYou(a)) dismissed.delete(a.id);
+  for (const a of all) if (a.state === "working" || a.state === "thinking" || needsYou(a) || asks(a)) dismissed.delete(a.id);
   const keepFor = Math.max(12_000, S.idleMinutes * 60_000);
   const shown: Agent[] = [];
   let hidden = 0;
@@ -148,22 +161,65 @@ function lists() {
     if (!resting(a) || S.showAllOpen || a.idleMs < keepFor) shown.push(a);
     else hidden++;
   }
-  shown.sort((a, b) => PRIORITY(a) - PRIORITY(b) || a.idleMs - b.idleMs || a.id.localeCompare(b.id));
-  return { shown, hidden };
+  // A creator that is resting still shows while one of its children is busy:
+  // the family stays together.
+  for (const a of [...shown]) {
+    const p = a.parentId ? all.find((x) => x.id === a.parentId) : undefined;
+    if (p && !shown.includes(p) && !dismissed.has(p.id) && !resting(a)) {
+      shown.push(p);
+      hidden = Math.max(0, hidden - 1);
+    }
+  }
+  const order = (a: Agent, b: Agent) => PRIORITY(a) - PRIORITY(b) || a.idleMs - b.idleMs || a.id.localeCompare(b.id);
+  shown.sort(order);
+  const ids = new Set(shown.map((a) => a.id));
+  const kids = new Map<string, Agent[]>();
+  const top: Agent[] = [];
+  for (const a of shown) {
+    if (a.parentId && ids.has(a.parentId) && rootOf(a, ids) !== a.id) {
+      const list = kids.get(a.parentId) ?? [];
+      list.push(a);
+      kids.set(a.parentId, list);
+    } else top.push(a);
+  }
+  // A family sorts by its most urgent member.
+  const rank = (a: Agent): number => Math.min(PRIORITY(a), ...(kids.get(a.id) ?? []).map(rank));
+  top.sort((a, b) => rank(a) - rank(b) || order(a, b));
+  return { shown, top, kids, hidden };
 }
 
-const subCount = (id: string) => (S.showSubagents ? input.filter((a) => a.kind === "sub" && a.parentId === id).length : 0);
+/** The top-most visible ancestor (guards against loops). */
+function rootOf(a: Agent, ids: Set<string>) {
+  let cur = a;
+  const seen = new Set([a.id]);
+  for (;;) {
+    const p = cur.parentId && ids.has(cur.parentId) ? input.find((x) => x.id === cur.parentId) : undefined;
+    if (!p || seen.has(p.id)) return cur.id;
+    seen.add(p.id);
+    cur = p;
+  }
+}
 
-type Notice = { kind: "permission" | "question" | "done"; agent: Agent; key: string };
+/** A child asked, and its creator isn't working on it: it's waiting for you
+ *  (Mage hands the question to the creator, which may be sitting idle). */
+function creatorStuck(a: Agent) {
+  const p = input.find((x) => x.id === a.parentId);
+  return !p || p.state === "waiting" || p.state === "idle";
+}
+
+const subsOf = (id: string) => (S.showSubagents ? input.filter((a) => isSub(a) && a.parentId === id) : []);
+
+type Notice = { kind: "permission" | "question" | "asks" | "done"; agent: Agent; key: string };
 function notices(shown: Agent[]): Notice[] {
   const out: Notice[] = [];
   const now = performance.now();
   for (const a of shown) {
     if (a.pending && !answered.has(a.pending.requestId)) out.push({ kind: a.pending.kind, agent: a, key: `${a.id}|${a.pending.requestId}` });
     else if (a.state === "attention" && !a.pending) out.push({ kind: "permission", agent: a, key: `${a.id}|attention` });
+    else if (asks(a) && creatorStuck(a)) out.push({ kind: "asks", agent: a, key: `${a.id}|asks|${hash(a.asking!)}` });
     else if ((doneUntil.get(a.id) ?? 0) > now && a.state === "waiting") out.push({ kind: "done", agent: a, key: `${a.id}|done` });
   }
-  const rank = { permission: 0, question: 1, done: 2 };
+  const rank = { permission: 0, question: 1, asks: 2, done: 3 };
   return out.filter((n) => !hiddenNotices.has(n.key)).sort((a, b) => rank[a.kind] - rank[b.kind]);
 }
 
@@ -173,7 +229,7 @@ function setAgents(next: Agent[]) {
     if (a.kind !== "main") continue;
     const prev = prevState.get(a.id);
     // Dying isn't finishing: no confetti, no hop, no "Terminado" notice.
-    const finished = !!prev && prev !== a.state && a.state === "waiting" && (prev === "working" || prev === "thinking") && !a.failure;
+    const finished = !!prev && prev !== a.state && a.state === "waiting" && (prev === "working" || prev === "thinking") && !a.failure && !a.asking;
     if (finished && S.celebrate) {
       doneUntil.set(a.id, performance.now() + 6000);
       celebrateSoon.add(a.id);
@@ -188,7 +244,7 @@ function setAgents(next: Agent[]) {
     prevState.set(a.id, a.state);
   }
   // A new request (or the old one gone) un-hides its notice.
-  const live = new Set(next.map((a) => (a.pending ? `${a.id}|${a.pending.requestId}` : a.state === "attention" ? `${a.id}|attention` : "")));
+  const live = new Set(next.map((a) => (a.pending ? `${a.id}|${a.pending.requestId}` : a.state === "attention" ? `${a.id}|attention` : a.asking ? `${a.id}|asks|${hash(a.asking)}` : "")));
   for (const k of hiddenNotices) if (!k.endsWith("|done") && !live.has(k)) hiddenNotices.delete(k);
   for (const id of answered) if (!next.some((a) => a.pending?.requestId === id)) answered.delete(id);
   for (const id of steps.keys()) if (!next.some((a) => a.pending?.requestId === id)) steps.delete(id);
@@ -252,26 +308,42 @@ function questionButtons(a: Agent) {
 function actionsFor(a: Agent) {
   if (a.pending?.kind === "question") return `<div class="actions">${questionButtons(a)}${noteFor(a.id)}</div>`;
   if (needsYou(a)) return `<div class="actions">${permissionButtons(a)}${noteFor(a.id)}</div>`;
+  if (asks(a)) return `<div class="actions">${btn("Ir a la conversación", "open", a.parentId ?? a.id, "primary")}${btn("Ver la hija", "open", a.id)}${noteFor(a.id)}${a.parentId ? noteFor(a.parentId) : ""}</div>`;
   if (resting(a)) return `<div class="actions">${btn("Abrir conversación", "open", a.id)}${btn("Despedir", "dismiss", a.id)}${noteFor(a.id)}</div>`;
   const note = noteFor(a.id);
   return `<div class="quick${note ? " show" : ""}">${note || btn("Abrir conversación", "open", a.id, "small")}</div>`;
 }
 
-function row(a: Agent) {
+/** Subagents (Agent tool) as a strip of tiny heads, each with its own light. */
+function subStrip(a: Agent) {
+  const subs = subsOf(a.id);
+  if (!subs.length) return "";
+  const shownSubs = subs.slice(0, 6);
+  const more = subs.length - shownSubs.length;
+  const items = shownSubs
+    .map((s) => `<span class="sub-item" data-key="${esc(s.id)}" title="${esc([s.agentType || "Subagente", s.description || s.activity].filter(Boolean).join(" · "))}">${head(s, 1)}<span class="pdot" style="--c:${dotColor(s)}"></span></span>`)
+    .join("");
+  return `<div class="subs" aria-label="${subs.length} subagente${subs.length > 1 ? "s" : ""}">${items}${more > 0 ? `<span class="more">+${more}</span>` : ""}<span class="subs-label">${subs.length} subagente${subs.length > 1 ? "s" : ""}</span></div>`;
+}
+
+function row(a: Agent, kids: Map<string, Agent[]>, depth = 0): string {
   const [label, detail] = statusOf(a);
   const color = dotColor(a);
-  const subs = subCount(a.id);
   const sub = [a.project, a.branch].filter(Boolean).map(esc).join(" · ");
   const alert = needsYou(a);
-  return `<li class="row${alert ? " alert" : ""}" data-row="${esc(a.id)}">
-    <div class="avatar">${head(a, 2)}<span class="dot" style="--c:${color}"></span></div>
+  const children = kids.get(a.id) ?? [];
+  const nested = depth > 0;
+  const family = children.length ? `<ul class="kids" aria-label="Sesiones hijas">${children.map((k) => row(k, kids, depth + 1)).join("")}</ul>` : "";
+  return `<li class="row${alert ? " alert" : ""}${asks(a) ? " asks" : ""}${nested ? " kid" : ""}" data-row="${esc(a.id)}">
+    <div class="avatar${nested ? " small" : ""}">${head(a, 2)}<span class="dot" style="--c:${color}"></span></div>
     <div class="body">
       <div class="line1"><span class="title">${esc(a.name || a.project || "Conversación")}</span><span class="time">${esc(ago(a))}</span></div>
-      <div class="meta">${sub}${sub ? " · " : ""}<span class="origin">${esc(originLabel(a))}</span>${subs ? ` · ${subs} subagente${subs > 1 ? "s" : ""}` : ""}</div>
+      <div class="meta">${nested ? `<span class="kin">hija de ${esc(parentName(a))}</span> · ` : sub ? sub + " · " : ""}<span class="origin">${esc(originLabel(a))}</span>${children.length ? ` · ${children.length} hija${children.length > 1 ? "s" : ""}` : ""}</div>
       <div class="status" style="--c:${color}"><span class="label">${esc(label)}</span>${detail ? `<span class="detail">${esc(detail)}</span>` : ""}</div>
+      ${subStrip(a)}
       ${actionsFor(a)}
     </div>
-  </li>`;
+  </li>${family}`;
 }
 
 function noticeCard(n: Notice) {
@@ -285,6 +357,13 @@ function noticeCard(n: Notice) {
       <header>${avatar(STATE_COLOR.waiting)}<div><span class="kicker" style="--c:${STATE_COLOR.waiting}">Terminado · hace un momento</span><span class="ntitle">${title}</span></div></header>
       ${a.lastText ? `<p class="text">«${esc(clip(a.lastText, 160))}»</p>` : ""}
       <div class="actions">${btn("Abrir conversación", "open", a.id, "primary")}${btn("Despedir", "dismiss", a.id)}${noteFor(a.id)}</div>
+    </article>`;
+  }
+  if (n.kind === "asks") {
+    return `<article class="notice question" data-notice="${esc(n.key)}">${close}
+      <header>${avatar(QUESTION_COLOR)}<div><span class="kicker" style="--c:${QUESTION_COLOR}">Pregunta a ${esc(parentName(a))}, que está parada</span><span class="ntitle">${title}</span></div></header>
+      <p class="text">«${esc(clip(a.asking ?? "", 220))}»</p>
+      <div class="actions">${btn("Ir a la creadora", "open", a.parentId ?? a.id, "primary")}${btn("Ver la hija", "open", a.id)}${noteFor(a.id)}${a.parentId ? noteFor(a.parentId) : ""}</div>
     </article>`;
   }
   if (n.kind === "question") {
@@ -311,12 +390,14 @@ function themeButton() {
   return `<button type="button" class="icon" data-act="theme" aria-label="${APPEARANCE_LABEL[a]}. Cambiar a ${next}" title="${APPEARANCE_LABEL[a]} · clic: ${next}">${icon(a)}</button>`;
 }
 
-function panel(shown: Agent[], hidden: number) {
+function panel(shown: Agent[], top: Agent[], kids: Map<string, Agent[]>, hidden: number) {
   const present = new Set(shown.map(sourceOf));
   const chips = [{ id: "all" as const, label: "Todas" }, ...SOURCES.filter((s) => s.always || present.has(s.id))]
     .map((c) => `<button type="button" class="chip${filter === c.id ? " on" : ""}" data-act="filter" data-id="${c.id}" aria-pressed="${filter === c.id}">${c.label}</button>`)
     .join("");
-  const rows = shown.filter((a) => filter === "all" || sourceOf(a) === filter);
+  // Filtering by origin flattens the families (a child may come from elsewhere).
+  const rows = filter === "all" ? top : shown.filter((a) => sourceOf(a) === filter);
+  const rowKids = filter === "all" ? kids : new Map<string, Agent[]>();
   const count = `${shown.length} activa${shown.length === 1 ? "" : "s"}${hidden ? ` · ${hidden} dormida${hidden === 1 ? "" : "s"} oculta${hidden === 1 ? "" : "s"}` : ""}`;
   return `<section class="panel" aria-label="Agentes">
     <div class="phead"><span class="ptitle">Agentes</span><span class="count">${count}</span>
@@ -325,16 +406,17 @@ function panel(shown: Agent[], hidden: number) {
       <button type="button" class="icon" data-act="settings" aria-label="Ajustes" title="Ajustes">${icon("settings")}</button>
     </div>
     <div class="chips" role="group" aria-label="Filtrar por origen">${chips}</div>
-    ${rows.length ? `<ul class="rows">${rows.map(row).join("")}</ul>` : `<p class="empty">${shown.length ? "Nada con este filtro." : "No hay conversaciones abiertas."}</p>`}
+    ${rows.length ? `<ul class="rows">${rows.map((a) => row(a, rowKids)).join("")}</ul>` : `<p class="empty">${shown.length ? "Nada con este filtro." : "No hay conversaciones abiertas."}</p>`}
   </section>`;
 }
 
-function pill(shown: Agent[]) {
+/** Counts cover every conversation; the heads only the families' heads. */
+function pill(shown: Agent[], tops: Agent[] = shown) {
   const need = shown.filter(needsYou).length;
-  const busy = shown.filter((a) => a.state === "working" || a.state === "thinking").length;
+  const busy = shown.filter((a) => a.state === "working" || a.state === "thinking" || asks(a)).length;
   const max = anchor.vertical ? 4 : 5;
-  const heads = shown.slice(0, max);
-  const more = shown.length - heads.length;
+  const heads = tops.slice(0, max);
+  const more = tops.length - heads.length;
   const text = need ? `${need} te necesita${need > 1 ? "n" : ""}` : busy ? `${busy} trabajando` : "Nada pendiente";
   const short = need ? `${need}` : busy ? `${busy}` : "";
   const items = heads.length
@@ -348,13 +430,13 @@ function pill(shown: Agent[]) {
 let lastHtml = "";
 let lastSize = "";
 function render() {
-  const { shown, hidden } = lists();
+  const { shown, top: tops, kids, hidden } = lists();
   const expanded = hover || pinned;
   const ns = expanded ? [] : notices(shown);
   let top = "";
-  if (expanded) top = panel(shown, hidden);
+  if (expanded) top = panel(shown, tops, kids, hidden);
   else if (ns.length) top = `<div class="notices">${ns.map(noticeCard).join("")}</div>`;
-  const html = top + pill(shown);
+  const html = top + pill(shown, tops);
   $win.className = `ax-${anchor.ax} ay-${anchor.ay}${anchor.vertical ? " vertical" : ""}${expanded ? " expanded" : ""}`;
   if (html !== lastHtml) {
     // Patch in place: replacing the nodes lost clicks (see morph.ts). It also
@@ -488,6 +570,7 @@ function drawHeads(now: number) {
   const t = now / 1000;
   const byId = new Map(input.map((a) => [a.id, a]));
   const dpr = window.devicePixelRatio || 1;
+  const rim = getComputedStyle(document.documentElement).getPropertyValue("--head-rim").trim();
   for (const cv of $stack.querySelectorAll<HTMLCanvasElement>("canvas.head")) {
     const sc = Number(cv.dataset.scale);
     const w = Math.round(HEAD_W * sc * dpr);
@@ -499,11 +582,11 @@ function drawHeads(now: number) {
     c.imageSmoothingEnabled = false;
     c.clearRect(0, 0, w, h);
     const a = byId.get(cv.dataset.head ?? "");
-    const state = !a ? "sleep" : a.state === "idle" ? "sleep" : needsYou(a) ? "attention" : a.state;
+    const state = !a ? "sleep" : needsYou(a) ? "attention" : asks(a) ? "thinking" : a.state === "idle" ? "sleep" : a.state;
     const r = a ? reactions.get(a.id) : undefined;
     const react = r ? { kind: r.kind, age: (now - r.at) / 1000 } : null;
     if (r && react && react.age > REACT_TIME[r.kind]) reactions.delete(a!.id);
-    drawHead(c, { theme: a ? themeFor(a) : themeOf(S.theme === "mix" ? "classic" : S.theme), color: a ? colorFor(a) : S.colorMode === "fixed" ? S.color : "#8d8d99", state, scale: sc, x: 0, y: 0, t: t + (a ? hash(a.id) % 7 : 0), react, dead: !!a && dead(a) });
+    drawHead(c, { theme: a ? themeFor(a) : themeOf(S.theme === "mix" ? "classic" : S.theme), color: a ? colorFor(a) : S.colorMode === "fixed" ? S.color : "#8d8d99", state, scale: sc, x: 0, y: 0, t: t + (a ? hash(a.id) % 7 : 0), react, dead: !!a && dead(a), rim: sc >= 2 && rim !== "transparent" ? rim : undefined });
   }
 }
 
@@ -850,7 +933,15 @@ if (import.meta.env.DEV) {
         return { hover, pinned, anchor, clickThrough, dragging, notices: notices(lists().shown).map((n) => n.kind) };
       },
       demo: () => demo,
+      stopDemo: () => (demo = null),
+      lists,
       setAgents,
+      pin: (on: boolean) => {
+        pinned = on;
+        hover = on;
+        hoverLock = !on;
+        render();
+      },
       settings: (patch: Partial<Settings>) => saveSettings({ ...S, ...patch }),
       finish: (id: string) => {
         const a = demo?.find(id);
@@ -864,3 +955,5 @@ if (import.meta.env.DEV) {
     },
   });
 }
+
+if (import.meta.env.DEV && new URLSearchParams(location.search).has("test")) import("./selftest");

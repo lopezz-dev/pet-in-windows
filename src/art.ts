@@ -226,8 +226,8 @@ export function themePalette(theme: ThemeDef, hex: string) {
 
 // --- the pet ------------------------------------------------------------------
 export type Pose = "stand" | "walk" | "sleep" | "jump" | "land" | "mine";
-export type Eyes = "open" | "blink" | "closed" | "happy" | "wide";
-export type Mouth = "smile" | "open" | "o" | "flat";
+export type Eyes = "open" | "blink" | "closed" | "happy" | "wide" | "angry";
+export type Mouth = "smile" | "open" | "o" | "flat" | "grr";
 
 export interface Look {
   theme: ThemeDef;
@@ -343,8 +343,19 @@ export function drawPet(ctx: CanvasRenderingContext2D, cx: number, groundY: numb
   // Face (always drawn "facing right"; the mirror handles left).
   const ey = th.shape === "ghost" ? Math.round(H * 0.32) : th.shape === "dome" ? Math.round(H * 0.38) : Math.round(H * 0.3);
   const ex = [Math.round(W * 0.33) + 1, Math.round(W * 0.62) + 1];
-  for (const x of ex) {
+  ex.forEach((x, i) => {
     switch (L.eyes) {
+      case "angry": {
+        // Brows in a V, down towards the nose (the left eye is i = 0).
+        const inner = i === 0 ? x + 1 : x;
+        const outer = i === 0 ? x - 1 : x + 2;
+        P(outer, ey - 2, INK);
+        P(Math.round((outer + inner) / 2), ey - 1, INK);
+        P(inner, ey - 1, INK);
+        P(x, ey, INK, 2, 2);
+        P(i === 0 ? x : x + 1, ey, "#ff5a5f");
+        break;
+      }
       case "open":
         P(x, ey, INK, 2, 3);
         P(x + 1, ey, WHITE);
@@ -368,7 +379,7 @@ export function drawPet(ctx: CanvasRenderingContext2D, cx: number, groundY: numb
         P(x + 2, ey + 2, INK);
         break;
     }
-  }
+  });
   P(ex[0] - 2, ey + 3, p.cheek, 2, 1);
   P(ex[1] + 2, ey + 3, p.cheek, 2, 1);
   const mx = Math.round((ex[0] + ex[1]) / 2) + 1;
@@ -400,6 +411,16 @@ export function drawPet(ctx: CanvasRenderingContext2D, cx: number, groundY: numb
       break;
     case "flat":
       P(mx - 1, my + 1, INK, 3, 1);
+      break;
+    case "grr":
+      // Clenched teeth.
+      P(mx - 2, my, INK, 5, 1);
+      P(mx - 2, my + 1, INK);
+      P(mx - 1, my + 1, WHITE);
+      P(mx, my + 1, INK);
+      P(mx + 1, my + 1, WHITE);
+      P(mx + 2, my + 1, INK);
+      P(mx - 2, my + 2, INK, 5, 1);
       break;
   }
 

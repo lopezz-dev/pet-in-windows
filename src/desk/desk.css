@@ -1,0 +1,205 @@
+/* Mischief mode: a transparent stage over the whole screen. Only the notes
+   and the speech bubble are DOM; the pet, its footprints and particles are
+   drawn on the canvas. */
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+
+#stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+
+#notes {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* --- Notes: tiny windows the pet drags in ---------------------------------- */
+.note {
+  --ink: #16121c;
+  --paper: #fff8dc;
+  --bar: #f5c542;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 220px;
+  pointer-events: auto;
+  background: var(--paper);
+  color: var(--ink);
+  border: 3px solid var(--ink);
+  box-shadow:
+    4px 4px 0 rgba(0, 0, 0, 0.35),
+    inset 0 0 0 2px rgba(255, 255, 255, 0.6);
+  image-rendering: pixelated;
+  animation: note-in 0.22s steps(4) both;
+  transform-origin: 50% 0;
+}
+.note.meme {
+  width: 226px;
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.35);
+  --paper: #f1f1f4;
+  --bar: #a78bfa;
+}
+.note.agent.need {
+  --bar: #ff5a5f;
+}
+.note.agent.done {
+  --bar: #4ade80;
+}
+.note.held {
+  box-shadow: 8px 8px 0 rgba(0, 0, 0, 0.3);
+}
+.note.closing {
+  animation: note-out 0.18s steps(3) both;
+}
+@keyframes note-in {
+  from {
+    opacity: 0;
+    scale: 0.6;
+  }
+}
+@keyframes note-out {
+  to {
+    opacity: 0;
+    scale: 0.7;
+  }
+}
+
+.note .bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 2px 0 8px;
+  background: var(--bar);
+  border-bottom: 3px solid var(--ink);
+  cursor: grab;
+  font-family: "Silkscreen", monospace;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+.note.held .bar {
+  cursor: grabbing;
+}
+.note .bar .t {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.note .x {
+  width: 20px;
+  height: 18px;
+  padding: 0;
+  border: 2px solid var(--ink);
+  background: var(--paper);
+  color: var(--ink);
+  font: 700 13px/1 "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+.note .x:hover {
+  background: #ff5a5f;
+  color: #fff;
+}
+.note .txt,
+.note .ttl,
+.note .cap {
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.note .ttl {
+  padding-bottom: 0;
+  font-weight: 600;
+}
+.note .cap {
+  padding: 6px 10px 8px;
+  font-family: "Silkscreen", monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+}
+.note canvas {
+  display: block;
+  margin: 0;
+  border-bottom: 3px solid var(--ink);
+  image-rendering: pixelated;
+}
+.note .acts {
+  padding: 0 12px 12px;
+}
+.note .go {
+  border: 2px solid var(--ink);
+  background: var(--ink);
+  color: var(--paper);
+  padding: 5px 10px;
+  font: 600 12px "Segoe UI", sans-serif;
+  cursor: pointer;
+  box-shadow: 2px 2px 0 rgba(0, 0, 0, 0.3);
+}
+.note .go:hover {
+  background: #2c2435;
+}
+.note .go:active {
+  translate: 1px 1px;
+  box-shadow: 1px 1px 0 rgba(0, 0, 0, 0.3);
+}
+
+/* --- Speech bubble ---------------------------------------------------------- */
+.say {
+  position: absolute;
+  left: -999px;
+  top: -999px;
+  translate: -50% 0;
+  max-width: 260px;
+  padding: 6px 10px;
+  background: #fff;
+  color: #16121c;
+  border: 3px solid #16121c;
+  box-shadow: 3px 3px 0 rgba(0, 0, 0, 0.3);
+  font-family: "Silkscreen", monospace;
+  font-size: 12px;
+  line-height: 1.3;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.say.show {
+  opacity: 1;
+}
+.say::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -9px;
+  width: 9px;
+  height: 9px;
+  margin-left: -5px;
+  background: #fff;
+  border-right: 3px solid #16121c;
+  border-bottom: 3px solid #16121c;
+  rotate: 45deg;
+}
+
+/* In a normal browser the page stands in for the desktop. */
+body.browser {
+  background:
+    radial-gradient(circle at 20% 30%, #3b6aa0 0, transparent 45%),
+    radial-gradient(circle at 80% 70%, #5b4a8f 0, transparent 50%),
+    linear-gradient(#2b4d78, #1d2c45);
+}

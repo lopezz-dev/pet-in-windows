@@ -29,6 +29,8 @@ interface Agent {
   source?: "claude-code" | "claude-desktop" | "codex" | "gemini" | "other";
   /** A permission prompt or question the dock can answer (from hooks). */
   pending?: AgentPending | null;
+  /** A nested session asked its creator (parentId) this. */
+  asking?: string;
 }
 
 interface AgentPending {
@@ -163,8 +165,12 @@ class Pet {
     bubbleLayer.appendChild(this.bubble);
   }
 
+  /** Subagents and nested sessions walk with their parent, a size smaller. */
+  get child() {
+    return this.agent.kind === "sub" || (!!this.agent.parentId && pets.has(this.agent.parentId));
+  }
   get scale() {
-    return this.agent.kind === "sub" ? Math.max(1, S.scale - 1) : S.scale;
+    return this.child ? Math.max(1, S.scale - 1) : S.scale;
   }
   get theme() {
     const key = this.agent.kind === "sub" ? (this.agent.parentId ?? this.agent.id) : this.agent.id;
@@ -191,7 +197,7 @@ class Pet {
     const prev = this.agent.state;
     this.agent = next;
     if (prev === next.state) return;
-    if (next.state === "waiting" && (prev === "working" || prev === "thinking") && S.celebrate) {
+    if (next.state === "waiting" && (prev === "working" || prev === "thinking") && S.celebrate && !next.asking) {
       this.say("¡Listo!", 6000);
       this.celebrate();
     }
@@ -231,7 +237,7 @@ class Pet {
       width: W,
       half: 12 * this.scale,
       // Subagents stick to their parent; main pets keep their distance.
-      others: this.agent.kind === "sub" ? [] : neighbours(this),
+      others: this.child ? [] : neighbours(this),
       space: this.space,
     });
   }
@@ -289,7 +295,7 @@ class Pet {
     if (this.hovered || this.pinned) return;
 
     const s = this.agent.state;
-    if (this.agent.kind === "sub" && parent) {
+    if (this.child && parent) {
       this.homeX = parent.x + (hash(this.agent.id) % 2 ? 1 : -1) * (36 + (hash(this.agent.id) % 40));
     }
 
@@ -301,7 +307,7 @@ class Pet {
           this.crack = 0;
         } else if (this.mode !== "walk" && this.modeT <= 0) {
           this.mode = "walk";
-          this.pickTarget(this.agent.kind === "sub" ? 30 : this.range);
+          this.pickTarget(this.child ? 30 : this.range);
         }
         if (this.mode === "mine") this.mine();
         if (Math.random() < dt * 0.4) {
@@ -458,7 +464,8 @@ class Pet {
   renderBubble(now: number) {
     const a = this.agent;
     const showInfo = this.hovered || this.pinned;
-    const showNote = !showInfo && (now < this.noteUntil || a.state === "attention");
+    const asking = !!a.asking && (a.state === "waiting" || a.state === "idle");
+    const showNote = !showInfo && (now < this.noteUntil || a.state === "attention" || asking);
     const el = this.bubble;
     el.className = `bubble style-${S.bubbleStyle} size-${S.bubbleSize}`;
     el.style.setProperty("--accent", S.bubbleAccent);
@@ -483,7 +490,7 @@ class Pet {
         `<div class="status ${a.state}"><span class="dot"></span>${esc(statusText(a))}</div>` +
         (detail ? `<div class="detail">${esc(detail)}</div>` : "");
     } else {
-      html = esc(a.state === "attention" ? "¡Te necesito!" : this.note);
+      html = esc(a.state === "attention" ? "¡Te necesito!" : now < this.noteUntil ? this.note : "¿Mamá? Tengo una pregunta");
       el.classList.add("mini");
     }
     if (el.innerHTML !== html) el.innerHTML = html;
@@ -559,7 +566,10 @@ function visible(list: Agent[]) {
     .slice(0, Math.max(1, S.maxPets));
   const ids = new Set(mains.map((a) => a.id));
   const subs = S.showSubagents ? list.filter((a) => a.kind === "sub" && a.parentId && ids.has(a.parentId)) : [];
-  return [...mains.sort((a, b) => a.id.localeCompare(b.id)), ...subs];
+  // Nested sessions whose creator is on screen walk with it, like subagents.
+  const solo = mains.filter((a) => !a.parentId || !ids.has(a.parentId));
+  const nested = mains.filter((a) => a.parentId && ids.has(a.parentId));
+  return [...solo.sort((a, b) => a.id.localeCompare(b.id)), ...nested, ...subs];
 }
 
 const ZONES = { all: [0.04, 0.96], left: [0.04, 0.42], center: [0.3, 0.7], right: [0.55, 0.97] } as const;
@@ -578,7 +588,9 @@ function setAgents(input: Agent[]) {
   const ids = new Set(list.map((a) => a.id));
   for (const [id, pet] of pets) if (!ids.has(id)) pet.leaving = true;
 
-  const mains = list.filter((a) => a.kind === "main");
+  const visibleIds = new Set(list.map((a) => a.id));
+  const isNested = (a: Agent) => !!a.parentId && visibleIds.has(a.parentId);
+  const mains = list.filter((a) => a.kind === "main" && !isNested(a));
   const [z0, z1] = ZONES[S.zone] ?? ZONES.right;
   const slot = ((z1 - z0) * W) / (mains.length + 1);
   mains.forEach((a, i) => {
@@ -595,7 +607,7 @@ function setAgents(input: Agent[]) {
     pet.homeX = Math.max(0, Math.min(W, home + pet.nudge));
     pet.range = Math.max(30, Math.min(170, slot * 0.6));
   });
-  for (const a of list.filter((a) => a.kind === "sub")) {
+  for (const a of list.filter((a) => a.kind === "sub" || isNested(a))) {
     let pet = pets.get(a.id);
     const parent = a.parentId ? pets.get(a.parentId) : undefined;
     if (!pet || pet.leaving) {
@@ -740,6 +752,7 @@ const DEMO: Agent[] = [
   mk("demo-3", "Migraciones de la base de datos", "my-webapp", "waiting", ""),
   mk("demo-4", "Deploy de la landing", "landing-page", "attention", "Bash npm run deploy"),
   { ...mk("demo-sub", "", "pet_in_windows", "working", "Grep cursor_position"), kind: "sub", parentId: "demo-1", agentType: "Explore", description: "Find how Tauri reports the cursor" },
+  { ...mk("demo-kid", "Sonda: colores de la familia", "pet_in_windows", "waiting", ""), parentId: "demo-2", asking: "¿Las hijas heredan el color de su madre?" },
 ];
 let demoTick = 0;
 setInterval(() => {

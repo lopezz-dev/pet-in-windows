@@ -11,6 +11,7 @@ cosa (o juegas).
 | Terminado, esperando tu respuesta | Celebra con confeti y «¡Listo!», vuelve a su sitio y se duerme (`Zzz`) |
 | Necesita tu permiso | Salta con una `!` roja y un bocadillo «¡Te necesito!» |
 | Subagente en marcha | Una mascota pequeña que sigue a su madre |
+| Sesión anidada (creada por otra, p. ej. con Mage) | Una mascota hija que sigue a su creadora |
 
 Deja el ratón quieto un momento sobre una mascota para ver el proyecto, la rama, qué está haciendo y la
 última tarea o respuesta (si solo pasas por encima, los clics siguen llegando a lo que hay debajo).
@@ -44,6 +45,27 @@ Los avisos salen del propio dock, apilados por prioridad: permiso, pregunta con 
 mascotas paseando (el modo clásico) o ambos, y la posición: abajo a la derecha o a la izquierda, arriba al
 centro, en un lateral o personalizada.
 
+**Familias.** Las sesiones que crea otra sesión (anidadas) salen debajo de su creadora, marcadas como
+«hija de…», y los subagentes como cabecitas dentro de su conversación. Cuando una hija le pregunta algo a
+su creadora sale como «Le pregunta», no como terminada; si la creadora está parada, el dock te avisa a
+ti. Con **Mostrar todas las conversaciones** apagado, las que llevan tiempo dormidas se ocultan (y
+vuelven a ocultarse al apagarlo otra vez).
+
+## Modo travieso
+
+Bandeja → **Modo travieso: activar / desactivar** (o **Ajustes → Travieso**) suelta a una mascota por todo el escritorio
+del monitor principal, como un bicho de escritorio con mala leche, pero arte original:
+
+- Persigue el cursor, lo agarra y se lo lleva (si forcejeas con el ratón lo suelta, enfadada). Nunca
+  lo coge con el botón pulsado ni si el cursor está en otro monitor.
+- Trae notas y memes en ventanitas propias, caminando de espaldas para no taparse.
+- Se enfada si la coges y la arrastras, si cierras enseguida lo que te ha traído o si le quitas la
+  nota de la boca; si mueves una de sus notas, va a por ella y la devuelve a su sitio.
+- Cuando un agente te necesita o termina, te trae el aviso.
+
+Nivel tranquilo, normal o caos, personaje y qué puede hacer (cursor, notas, avisos, huellas), en
+Ajustes. Bandeja → **¡Quieta!** la manda a dormir una siesta de 10 minutos.
+
 ## Descargar
 
 1. Ve a [**Releases**](../../releases/latest) y baja `Pet.in.Windows_x.y.z_x64-setup.exe`.
@@ -71,6 +93,10 @@ avisar a la app (ver más abajo).
 | Mago | Sombrero puntiagudo con estrella | Varita mágica con chispas | Pompón del sombrero |
 
 También hay **Mezcla**: un tema distinto por conversación.
+
+Cada tema tiene su escena en **Ajustes → Personajes** (paracaídas, caja de cartón, rebote, ventana
+fantasma, propulsores, hechizo), dibujada en código en `src/splash.ts` con el color de la mascota.
+Las cabezas del dock están en `src/heads.ts`.
 
 ### Añadir una temática
 
@@ -209,6 +235,22 @@ Utilidades:
 - `pet-in-windows.exe --hook [--agent <nombre>]`: el relé que ejecutan los hooks (lee el evento por stdin).
 - `PET_DEBUG=1 npm run tauri dev`: registra la posición del cursor.
 - Bandeja del sistema → **Modo demo**: mascotas falsas que van rotando entre todos los estados.
+- En desarrollo (`tauri dev`) la app **no reinstala los hooks** en `~/.claude/settings.json`, para no
+  apuntarlos al exe de depuración. Si quieres que lo haga: `PET_DEV_HOOKS=1 npm run tauri dev`.
+
+#### Tests en el navegador
+
+Con `npm run dev` abierto, añade `?test` a una página para lanzar sus pruebas guiadas, que hacen lo
+que haría una persona (punteros, clics, notas, agentes falsos) y pintan el resultado en un panel:
+
+- `http://localhost:1420/dock.html?test`: familias anidadas, «Le pregunta», subagentes y el
+  interruptor de «Mostrar todas».
+- `http://localhost:1420/desk.html?test`: el modo travieso (persecución, forcejeo, cogerla, notas,
+  enfados y avisos de agentes).
+
+La página tiene que estar a la vista: con la pestaña oculta el navegador para las animaciones y el
+panel espera. El resultado queda en `window.__testResults`. Los tests de Rust: `cargo test` en
+`src-tauri`.
 
 ### Publicar una versión
 

@@ -64,6 +64,10 @@ pub struct Agent {
     /// Why the last turn died, if it did: `rate_limit` (out of usage) or another
     /// API error. Empty otherwise. The text is in `last_text`.
     pub failure: String,
+    /// A nested session (created by another one, e.g. with Mage's
+    /// `mage_create_session`) that asked its creator something and waits for
+    /// the answer: the question. Empty otherwise. The creator is `parent_id`.
+    pub asking: String,
 }
 
 /// Something the agent is waiting on that the dock can answer.
@@ -138,6 +142,9 @@ struct Facts {
     pending_input: Value,
     last: Last,
     failure: String,
+    /// The last question sent to the creator session (`*ask_creator` tool),
+    /// until a new prompt (its answer) arrives.
+    asking: String,
 }
 
 struct Cached {
@@ -146,10 +153,24 @@ struct Cached {
     facts: Facts,
 }
 
+/// Sessions a transcript created (Mage's `mage_create_session` and the like),
+/// read incrementally: creating happens anywhere in a long conversation, far
+/// before the tail `parse_tail` looks at.
+#[derive(Default)]
+struct Links {
+    /// Bytes already read.
+    offset: u64,
+    /// Ids of create calls still waiting for their result.
+    calls: Vec<String>,
+    /// Created session ids, oldest first.
+    children: Vec<String>,
+}
+
 pub struct Scanner {
     claude: PathBuf,
     root: PathBuf,
     cache: HashMap<PathBuf, Cached>,
+    links: HashMap<PathBuf, Links>,
     /// session id -> transcript path
     paths: HashMap<String, PathBuf>,
 }
@@ -157,7 +178,7 @@ pub struct Scanner {
 impl Scanner {
     pub fn new() -> Self {
         let claude = claude_dir();
-        Self { root: claude.join("projects"), claude, cache: HashMap::new(), paths: HashMap::new() }
+        Self { root: claude.join("projects"), claude, cache: HashMap::new(), links: HashMap::new(), paths: HashMap::new() }
     }
 
     pub fn scan(&mut self) -> Vec<Agent> {
@@ -167,6 +188,8 @@ impl Scanner {
             None => self.scan_recent(&mut seen),
         };
         self.cache.retain(|p, _| seen.contains(p));
+        self.links.retain(|p, _| seen.contains(p));
+        self.nest(&mut agents);
         // Stable order so pets keep their spot on the taskbar.
         agents.sort_by(|a, b| a.id.cmp(&b.id));
         agents
@@ -224,12 +247,83 @@ impl Scanner {
                 _ => a.state,
             };
             a.pending = if a.state == "attention" { question_pending(&facts) } else { None };
+            a.asking = if matches!(a.state, "waiting" | "idle") { facts.asking.clone() } else { String::new() };
+            if let Some(p) = &path {
+                self.links(p, stat(p).map(|(_, len)| len).unwrap_or(0));
+            }
             if !project_dir.as_os_str().is_empty() {
                 self.subagents(&project_dir, &l.session_id, &a.project, now, seen, &mut agents);
             }
             agents.push(a);
         }
         agents
+    }
+
+    /// Nested sessions: a main session whose id another live session's
+    /// transcript got back from a create call gets that one as `parent_id`.
+    /// The newest creator wins (a session can be handed over), and never
+    /// itself or one of its own children (no loops).
+    fn nest(&mut self, agents: &mut [Agent]) {
+        let mains: Vec<String> = agents.iter().filter(|a| a.kind == "main").map(|a| a.id.clone()).collect();
+        let mut parent_of: HashMap<String, String> = HashMap::new();
+        for id in &mains {
+            let Some(path) = self.paths.get(id) else { continue };
+            let Some(links) = self.links.get(path) else { continue };
+            for child in &links.children {
+                if child != id && mains.contains(child) {
+                    parent_of.insert(child.clone(), id.clone());
+                }
+            }
+        }
+        // Break loops (A created B, B created A): the older link stays.
+        let keys: Vec<String> = parent_of.keys().cloned().collect();
+        for child in keys {
+            let mut seen = vec![child.clone()];
+            let mut cur = parent_of.get(&child).cloned();
+            while let Some(p) = cur {
+                if seen.contains(&p) {
+                    parent_of.remove(&child);
+                    break;
+                }
+                seen.push(p.clone());
+                cur = parent_of.get(&p).cloned();
+            }
+        }
+        for a in agents.iter_mut().filter(|a| a.kind == "main") {
+            if let Some(p) = parent_of.get(&a.id) {
+                a.parent_id = Some(p.clone());
+            }
+        }
+    }
+
+    /// Reads what's new in a transcript since last time and collects the
+    /// sessions it created.
+    fn links(&mut self, path: &Path, len: u64) {
+        let l = self.links.entry(path.to_path_buf()).or_default();
+        if len < l.offset {
+            *l = Links::default(); // rewritten (compacted?): start over
+        }
+        if len == l.offset {
+            return;
+        }
+        let Ok(mut file) = File::open(path) else { return };
+        if file.seek(SeekFrom::Start(l.offset)).is_err() {
+            return;
+        }
+        let mut buf = Vec::new();
+        if file.take(len - l.offset).read_to_end(&mut buf).is_err() {
+            return;
+        }
+        // Only whole lines: the last one may still be being written.
+        let Some(end) = buf.iter().rposition(|&b| b == b'\n') else { return };
+        l.offset += end as u64 + 1;
+        for line in String::from_utf8_lossy(&buf[..end]).lines() {
+            if line.contains("create_session") || (!l.calls.is_empty() && line.contains("tool_result")) {
+                if let Ok(v) = serde_json::from_str::<Value>(line) {
+                    created(&v, &mut l.calls, &mut l.children);
+                }
+            }
+        }
     }
 
     fn find_transcript(&mut self, session_id: &str) -> Option<PathBuf> {
@@ -399,6 +493,7 @@ fn build_agent(
         source: "claude-code",
         pending: if state == "attention" { question_pending(f) } else { None },
         failure: f.failure.clone(),
+        asking: if matches!(state, "waiting" | "idle") { f.asking.clone() } else { String::new() },
     }
 }
 
@@ -506,6 +601,13 @@ fn apply(f: &mut Facts, v: &Value) {
                     f.pending_input = input.clone();
                     f.activity = describe(name, &input);
                     f.last = Last::AssistantTool;
+                    // Nested sessions ask their creator with a tool that returns
+                    // at once ("accepted"): the turn ends and the answer comes
+                    // later as a new prompt. Without this it looked finished.
+                    if name.ends_with("ask_creator") {
+                        let q = ["text", "question", "message"].iter().find_map(|k| input.get(*k).and_then(Value::as_str)).unwrap_or("");
+                        f.asking = clip(if q.is_empty() { "…" } else { q }, 200);
+                    }
                 }
                 Some("text") => {
                     if let Some(t) = last.get("text").and_then(Value::as_str) {
@@ -520,6 +622,47 @@ fn apply(f: &mut Facts, v: &Value) {
     }
 }
 
+/// Create calls (`mage_create_session`, or any `*create_session` tool) and
+/// their results: the id of each session created, unless it was opened as an
+/// independent conversation (`detached`).
+fn created(v: &Value, calls: &mut Vec<String>, children: &mut Vec<String>) {
+    let Some(Value::Array(blocks)) = v.pointer("/message/content") else { return };
+    for b in blocks {
+        match b.get("type").and_then(Value::as_str) {
+            Some("tool_use") => {
+                let name = b.get("name").and_then(Value::as_str).unwrap_or("");
+                let detached = b.pointer("/input/detached").and_then(Value::as_bool) == Some(true);
+                if name.ends_with("create_session") && !detached {
+                    if let Some(id) = b.get("id").and_then(Value::as_str) {
+                        calls.push(id.to_string());
+                    }
+                }
+            }
+            Some("tool_result") => {
+                let Some(id) = b.get("tool_use_id").and_then(Value::as_str) else { continue };
+                let Some(i) = calls.iter().position(|c| c == id) else { continue };
+                calls.remove(i);
+                let text = match b.get("content") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(Value::Array(parts)) => parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"),
+                    _ => continue,
+                };
+                let Ok(r) = serde_json::from_str::<Value>(text.trim()) else { continue };
+                let child = r.get("conversationId").or_else(|| r.get("sessionId")).and_then(Value::as_str);
+                if let Some(child) = child.filter(|c| !c.is_empty()) {
+                    if !children.iter().any(|c| c == child) {
+                        children.push(child.to_string());
+                        if children.len() > 200 {
+                            children.remove(0);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn user_text(f: &mut Facts, t: &str) {
     let t = t.trim();
     if t.starts_with("[Request interrupted") {
@@ -529,6 +672,7 @@ fn user_text(f: &mut Facts, t: &str) {
         f.last_prompt = clip(t, 160);
         f.last = Last::UserPrompt;
         f.failure.clear(); // tried again
+        f.asking.clear(); // the creator answered (or someone wrote anyway)
     }
 }
 
@@ -737,6 +881,75 @@ mod tests {
         // The next prompt clears it.
         apply(&mut f, &serde_json::json!({"type": "user", "message": {"content": "sigue"}}));
         assert!(f.failure.is_empty());
+    }
+
+    #[test]
+    fn asking_the_creator_is_not_finishing() {
+        // As written by a Mage nested session (seen 2026-12-16): the tool
+        // returns "accepted" at once and the turn ends.
+        let mut f = Facts::default();
+        apply(&mut f, &serde_json::json!({"type": "user", "message": {"content": "Haz la prueba"}}));
+        apply(&mut f, &serde_json::json!({"type": "assistant", "message": {"stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "t1", "name": "mcp__mage__mage_ask_creator",
+            "input": {"requestId": "r1", "text": "¿Color favorito para la mascota hija? (rojo/azul)"}}]}}));
+        apply(&mut f, &serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "{\"receipt\":\"accepted\"}"}]}}));
+        apply(&mut f, &serde_json::json!({"type": "assistant", "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "Pregunta enviada."}]}}));
+        let a = build_agent("child", None, "main", &f, Duration::from_secs(3), Path::new("/x/app"));
+        assert_eq!((a.state, a.asking.as_str()), ("waiting", "¿Color favorito para la mascota hija? (rojo/azul)"));
+        // The answer comes in as a prompt.
+        apply(&mut f, &serde_json::json!({"type": "user", "message": {"content": "azul"}}));
+        assert!(f.asking.is_empty());
+    }
+
+    #[test]
+    fn create_calls_give_children_but_not_detached_ones() {
+        let (mut calls, mut children) = (Vec::new(), Vec::new());
+        let call = |id: &str, detached: bool| serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": "mcp__mage__mage_create_session",
+            "input": {"requestId": "x", "provider": "claude", "cwd": "D:\\a", "prompt": "hola", "detached": detached}}]}});
+        let result = |id: &str, child: &str| serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": id,
+            "content": [{"type": "text", "text": format!("{{\"conversationId\":\"{child}\",\"state\":\"running\"}}")}]}]}});
+        created(&call("t1", false), &mut calls, &mut children);
+        created(&call("t2", true), &mut calls, &mut children);
+        assert_eq!(calls, vec!["t1"]);
+        created(&result("t1", "cc653d5a-1ae1-45b0-bf1f-a46799488242"), &mut calls, &mut children);
+        created(&result("t2", "dddddddd-0000-0000-0000-000000000000"), &mut calls, &mut children);
+        assert_eq!(children, vec!["cc653d5a-1ae1-45b0-bf1f-a46799488242"]);
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn nesting_follows_links_and_breaks_loops() {
+        let dir = std::env::temp_dir().join(format!("pet-nest-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut sc = Scanner::new();
+        let mk = |id: &str| build_agent(id, None, "main", &Facts::default(), Duration::ZERO, &dir);
+        let mut agents = vec![mk("a"), mk("b"), mk("c"), mk("d")];
+        for (id, kids) in [("a", vec!["b"]), ("c", vec!["d"]), ("d", vec!["c"])] {
+            let p = dir.join(format!("{id}.jsonl"));
+            sc.paths.insert(id.into(), p.clone());
+            sc.links.insert(p, Links { offset: 0, calls: vec![], children: kids.into_iter().map(String::from).collect() });
+        }
+        sc.nest(&mut agents);
+        let parent = |id: &str| agents.iter().find(|a| a.id == id).unwrap().parent_id.clone();
+        assert_eq!(parent("b").as_deref(), Some("a"));
+        assert_eq!(parent("a"), None);
+        assert!(parent("c").is_none() || parent("d").is_none(), "no loops");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn links_are_read_incrementally() {
+        let dir = std::env::temp_dir().join(format!("pet-links-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("parent.jsonl");
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t9","name":"mcp__mage__mage_create_session","input":{"prompt":"x"}}]}}"#;
+        let res = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t9","content":"{\"conversationId\":\"kid\"}"}]}}"#;
+        fs::write(&p, format!("{call}\n")).unwrap();
+        let mut sc = Scanner::new();
+        sc.links(&p, fs::metadata(&p).unwrap().len());
+        fs::write(&p, format!("{call}\n{res}\n{{\"type\":\"user\"")).unwrap(); // last line half written
+        sc.links(&p, fs::metadata(&p).unwrap().len());
+        assert_eq!(sc.links[&p].children, vec!["kid"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
