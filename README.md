@@ -134,12 +134,14 @@ Las temáticas son código, no imágenes: `src/art.ts` → `THEMES` más su ador
 Desde la bandeja (**Ajustes…**) o con clic derecho sobre una mascota. Hay vista previa en vivo y se
 guarda solo, en `%APPDATA%/dev.petinwindows.app/settings.json`:
 
-- **Mascota:** temática (o mezcla), color único por sesión (eliges qué colores entran en la rotación) o un color fijo con
-  selector libre, tamaño, velocidad y casco de minero.
-- **Bocadillo:** estilos Pixel, Cómic, Terminal y Cristal, tamaño de texto, color de acento y si se
-  muestra la tarea o la última respuesta.
-- **Comportamiento:** zona de paseo, cuánto tiempo siguen visibles las terminadas, máximo de mascotas,
-  subagentes y celebración.
+- **Personajes:** temática (o mezcla), cada una con su escena animada, y color: uno distinto por
+  conversación (eliges qué colores entran en la rotación) o el mismo para todas.
+- **Conversaciones:** cuánto tiempo siguen visibles las terminadas, mostrar también las dormidas,
+  subagentes y celebración. Vale para el dock y para las mascotas.
+- **Dock, Mascotas y Travieso:** cada uno con su interruptor arriba (no se pueden apagar a la vez el dock y
+  las mascotas). Dock: posición. Mascotas: tamaño, velocidad, casco, zona de paseo, máximo y bocadillo
+  (estilo, tamaño de texto, acento y si muestra la tarea). Travieso: personaje, nivel y qué puede hacer.
+- **General:** tema claro u oscuro, hooks de Claude Code, actualizaciones y restablecer.
 
 ## Integración (hooks)
 
@@ -245,6 +247,8 @@ que haría una persona (punteros, clics, notas, agentes falsos) y pintan el resu
 
 - `http://localhost:1420/dock.html?test`: familias anidadas, «Le pregunta», subagentes y el
   interruptor de «Mostrar todas».
+- `http://localhost:1420/settings.html?test`: Ajustes (dock y mascotas, personaje del travieso,
+  el eco del guardado).
 - `http://localhost:1420/desk.html?test`: el modo travieso (persecución, forcejeo, cogerla, notas,
   enfados y avisos de agentes).
 

@@ -98,6 +98,14 @@ fn desk_cursor(window: WebviewWindow, x: f64, y: f64) -> Result<(), String> {
     if window.label() != "desk" {
         return Err("solo la ventana del modo travieso".into());
     }
+    // The page of a hidden window keeps running: only move the real pointer
+    // while the mode is on, its window shown and its cursor option enabled.
+    let s = load_settings(window.app_handle().clone());
+    let on = s.get("mischief").and_then(|v| v.as_bool()).unwrap_or(false);
+    let cursor = s.get("mischiefCursor").and_then(|v| v.as_bool()).unwrap_or(true);
+    if !on || !cursor || !window.is_visible().unwrap_or(false) || HIDDEN.load(Ordering::Relaxed) {
+        return Err("modo travieso apagado".into());
+    }
     window.set_cursor_position(tauri::LogicalPosition::new(x, y)).map_err(|e| e.to_string())
 }
 

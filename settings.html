@@ -10,38 +10,46 @@
       <aside class="side">
         <h1 class="brand">Pet in Windows</h1>
 
+        <!-- What everything looks like and how conversations behave come first;
+             then the three ways of seeing them, each with its own switch. -->
         <nav class="nav" id="nav" aria-label="Secciones">
-          <button type="button" data-page="dock" aria-current="page">
-            <span class="nav-icon" data-icon="dock"></span>
-            <span>Dock</span>
-          </button>
           <button type="button" data-page="characters">
             <span class="nav-icon" data-icon="characters"></span>
             <span>Personajes</span>
           </button>
+          <button type="button" data-page="conversations">
+            <span class="nav-icon" data-icon="conversations"></span>
+            <span>Conversaciones</span>
+          </button>
+          <span class="nav-group" aria-hidden="true">Dónde aparecen</span>
+          <button type="button" data-page="dock">
+            <span class="nav-icon" data-icon="dock"></span>
+            <span>Dock</span><i class="nav-state" data-state-of="dock"></i>
+          </button>
           <button type="button" data-page="pets">
             <span class="nav-icon" data-icon="pets"></span>
-            <span>Mascotas</span><small class="nav-badge" id="pets-badge">ocultas</small>
+            <span>Mascotas</span><i class="nav-state" data-state-of="pets"></i>
           </button>
           <button type="button" data-page="mischief">
             <span class="nav-icon" data-icon="mischief"></span>
-            <span>Travieso</span><small class="nav-badge on" id="mischief-badge" hidden>activo</small>
+            <span>Travieso</span><i class="nav-state" data-state-of="mischief"></i>
           </button>
+          <span class="nav-group" aria-hidden="true">App</span>
           <button type="button" data-page="general">
             <span class="nav-icon" data-icon="general"></span>
             <span>General</span>
           </button>
         </nav>
 
-        <!-- Preview: the dock for Dock/Personajes/General, the walking pet for Mascotas. -->
-        <div class="pv pv-dock" id="pv-dock">
+        <!-- Previews: dock heads, the taskbar with a pet, or the mischief loop. -->
+        <div class="pv" id="pv-dock">
           <div class="mock-dock">
             <canvas id="heads-preview" aria-label="Cabezas del dock en sus cinco estados"></canvas>
             <div class="heads-states" aria-hidden="true"><span>Trabaja</span><span>Piensa</span><span>Terminó</span><span>Permiso</span><span>Duerme</span></div>
           </div>
-          <p class="hint">Pasa el ratón por la píldora para desplegarla · clic para fijarla · arrástrala para moverla · clic derecho abre estos ajustes.</p>
+          <p class="hint">Así se ven tus conversaciones en el dock, con el personaje y el color elegidos.</p>
         </div>
-        <div class="pv pv-pets" id="pv-pets" hidden>
+        <div class="pv" id="pv-pets" hidden>
           <div class="stage-wrap">
             <canvas id="preview"></canvas>
             <div id="preview-bubble" class="bubble show"></div>
@@ -54,43 +62,229 @@
           </div>
           <p class="hint">Pasa el ratón por una mascota para ver su bocadillo · clic para fijarlo · clic derecho abre estos ajustes.</p>
         </div>
+        <div class="pv" id="pv-mischief" hidden>
+          <div class="stage-wrap mischief">
+            <canvas id="mischief-preview"></canvas>
+          </div>
+          <p class="hint">Persigue el puntero, se lo lleva y te trae notas. En la bandeja, «¡Quieta!» la manda a dormir la siesta.</p>
+        </div>
       </aside>
 
       <section class="form" id="form">
-        <!-- ===================================================== Dock -->
-        <section class="page" data-page="dock">
+        <!-- ===================================================== Personajes -->
+        <section class="page" data-page="characters" hidden>
           <header class="page-head">
-            <h2>Dock</h2>
-            <p>Una píldora junto a la barra de tareas que reúne tus conversaciones con agentes y te avisa cuando te necesitan.</p>
+            <h2>Personajes</h2>
+            <p>El aspecto de tus agentes en el dock y en las mascotas.</p>
           </header>
-
           <fieldset>
-            <legend>Vista</legend>
+            <legend>Personaje</legend>
+            <div class="picker" id="themes" role="radiogroup" aria-label="Personaje"></div>
+          </fieldset>
+          <fieldset>
+            <legend>Color</legend>
             <div class="row">
-              <label>Qué se ve<small>Las mascotas son opcionales: pasean por la barra de tareas</small></label>
-              <div class="seg" id="view">
-                <button data-v="dock">Solo dock</button>
-                <button data-v="both">Dock y mascotas</button>
-                <button data-v="pets">Solo mascotas</button>
+              <label>Color de cada conversación<small id="color-help"></small></label>
+              <div class="seg" id="colorMode">
+                <button data-v="auto">Uno distinto</button>
+                <button data-v="fixed">El mismo</button>
               </div>
             </div>
-            <div class="row dockpos-row" id="dockpos-row">
-              <label>Posición<small id="dockpos-help">También puedes arrastrarlo: se queda donde lo sueltes</small></label>
-              <div class="dockpos">
-                <div class="screen" id="dockpos" role="radiogroup" aria-label="Posición del dock">
-                  <button data-v="top-center" class="spot h" role="radio" aria-label="Arriba al centro" title="Arriba al centro"></button>
-                  <button data-v="left" class="spot v" role="radio" aria-label="Lateral izquierdo" title="Lateral izquierdo"></button>
-                  <button data-v="right" class="spot v" role="radio" aria-label="Lateral derecho" title="Lateral derecho"></button>
-                  <button data-v="bottom-left" class="spot h" role="radio" aria-label="Abajo a la izquierda" title="Abajo a la izquierda"></button>
-                  <button data-v="bottom-right" class="spot h" role="radio" aria-label="Abajo a la derecha" title="Abajo a la derecha"></button>
-                  <span class="spot h custom-mark" id="dockpos-custom" aria-hidden="true"></span>
-                  <span class="taskbar" aria-hidden="true"></span>
-                </div>
-                <button type="button" class="ghost small" id="dockpos-custom-btn" aria-pressed="false">Personalizada</button>
-              </div>
+            <div class="row">
+              <span class="help" id="swatches-help"></span>
+              <div class="swatches" id="swatches"></div>
             </div>
           </fieldset>
+        </section>
 
+        <!-- ===================================================== Conversaciones -->
+        <section class="page" data-page="conversations" hidden>
+          <header class="page-head">
+            <h2>Conversaciones</h2>
+            <p>Qué conversaciones se muestran y cuándo te avisan. Vale para el dock y para las mascotas.</p>
+          </header>
+          <fieldset>
+            <legend>Qué se muestra</legend>
+            <div class="row">
+              <label for="idleMinutes">Las terminadas siguen visibles<small>Después se duermen y se ocultan</small></label>
+              <div class="range"><input id="idleMinutes" type="range" min="0" max="60" step="1" /><output></output></div>
+            </div>
+            <div class="row">
+              <label for="showAllOpen">Mostrar también las dormidas<small>Todas las conversaciones abiertas, aunque lleven rato inactivas</small></label>
+              <input id="showAllOpen" type="checkbox" class="toggle" />
+            </div>
+            <div class="row">
+              <label for="showSubagents">Mostrar subagentes<small>En el dock, cabecitas junto a su conversación; en las mascotas, mascotas pequeñas</small></label>
+              <input id="showSubagents" type="checkbox" class="toggle" />
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>Avisos</legend>
+            <div class="row">
+              <label for="celebrate">Celebrar cuando termina<small>Aviso de «Terminado» con confeti</small></label>
+              <input id="celebrate" type="checkbox" class="toggle" />
+            </div>
+          </fieldset>
+        </section>
+
+        <!-- ===================================================== Dock -->
+        <section class="page" data-page="dock" hidden>
+          <header class="page-head">
+            <h2>Dock</h2>
+            <p>Una píldora junto a la barra de tareas que reúne tus conversaciones y te avisa cuando te necesitan.</p>
+          </header>
+          <div class="feature" data-feature="dock">
+            <label for="dockOn">Mostrar el dock<small id="dockOn-help"></small></label>
+            <input id="dockOn" type="checkbox" class="toggle" />
+          </div>
+          <div class="feature-body" data-body="dock">
+            <fieldset>
+              <legend>Posición</legend>
+              <div class="row">
+                <label>Dónde está<small id="dockpos-help">También puedes arrastrarlo: se queda donde lo sueltes</small></label>
+                <div class="dockpos">
+                  <div class="screen" id="dockpos" role="radiogroup" aria-label="Posición del dock">
+                    <button data-v="top-center" class="spot h" role="radio" aria-label="Arriba al centro" title="Arriba al centro"></button>
+                    <button data-v="left" class="spot v" role="radio" aria-label="Lateral izquierdo" title="Lateral izquierdo"></button>
+                    <button data-v="right" class="spot v" role="radio" aria-label="Lateral derecho" title="Lateral derecho"></button>
+                    <button data-v="bottom-left" class="spot h" role="radio" aria-label="Abajo a la izquierda" title="Abajo a la izquierda"></button>
+                    <button data-v="bottom-right" class="spot h" role="radio" aria-label="Abajo a la derecha" title="Abajo a la derecha"></button>
+                    <span class="spot h custom-mark" id="dockpos-custom" aria-hidden="true"></span>
+                    <span class="taskbar" aria-hidden="true"></span>
+                  </div>
+                  <button type="button" class="ghost small" id="dockpos-custom-btn" aria-pressed="false">Personalizada</button>
+                </div>
+              </div>
+            </fieldset>
+            <p class="help page-foot">Pasa el ratón por la píldora para desplegarla · clic para fijarla · arrástrala para moverla · clic derecho abre estos ajustes.</p>
+          </div>
+        </section>
+
+        <!-- ===================================================== Mascotas -->
+        <section class="page" data-page="pets" hidden>
+          <header class="page-head">
+            <h2>Mascotas</h2>
+            <p>Una mascota por conversación paseando por encima de la barra de tareas.</p>
+          </header>
+          <div class="feature" data-feature="pets">
+            <label for="petsOn">Mostrar las mascotas<small id="petsOn-help"></small></label>
+            <input id="petsOn" type="checkbox" class="toggle" />
+          </div>
+          <div class="feature-body" data-body="pets">
+            <fieldset>
+              <legend>Mascota</legend>
+              <div class="row">
+                <label for="scale">Tamaño</label>
+                <div class="range"><input id="scale" type="range" min="2" max="5" step="1" /><output></output></div>
+              </div>
+              <div class="row">
+                <label for="speed">Velocidad</label>
+                <div class="range"><input id="speed" type="range" min="0.5" max="2" step="0.25" /><output></output></div>
+              </div>
+              <div class="row">
+                <label for="hat">Casco de minero al trabajar<small>Los personajes que trabajan con pico</small></label>
+                <input id="hat" type="checkbox" class="toggle" />
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>Paseo</legend>
+              <div class="row">
+                <label>Zona de paseo</label>
+                <div class="seg" id="zone">
+                  <button data-v="left">Izquierda</button>
+                  <button data-v="center">Centro</button>
+                  <button data-v="right">Derecha</button>
+                  <button data-v="all">Toda</button>
+                </div>
+              </div>
+              <div class="row">
+                <label for="maxPets">Máximo de mascotas</label>
+                <div class="range"><input id="maxPets" type="range" min="1" max="12" step="1" /><output></output></div>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>Bocadillo</legend>
+              <div class="picker compact" id="bubbleStyle" role="radiogroup" aria-label="Estilo del bocadillo">
+                <button class="option" data-v="pixel" role="radio"><span class="option-art"><span class="bubble style-pixel show mini">Pixel</span></span><span class="option-text"><strong>Pixel</strong></span></button>
+                <button class="option" data-v="comic" role="radio"><span class="option-art"><span class="bubble style-comic show mini">Cómic</span></span><span class="option-text"><strong>Cómic</strong></span></button>
+                <button class="option" data-v="dark" role="radio"><span class="option-art"><span class="bubble style-dark show mini">Terminal</span></span><span class="option-text"><strong>Terminal</strong></span></button>
+                <button class="option" data-v="glass" role="radio"><span class="option-art"><span class="bubble style-glass show mini">Cristal</span></span><span class="option-text"><strong>Cristal</strong></span></button>
+              </div>
+              <div class="row">
+                <label>Tamaño del texto</label>
+                <div class="seg" id="bubbleSize">
+                  <button data-v="S">S</button>
+                  <button data-v="M">M</button>
+                  <button data-v="L">L</button>
+                </div>
+              </div>
+              <div class="row">
+                <label>Color de acento</label>
+                <div class="swatches" id="accent"></div>
+              </div>
+              <div class="row">
+                <label for="bubbleDetail">Mostrar tarea / última respuesta</label>
+                <input id="bubbleDetail" type="checkbox" class="toggle" />
+              </div>
+            </fieldset>
+          </div>
+        </section>
+
+        <!-- ===================================================== Travieso -->
+        <section class="page" data-page="mischief" hidden>
+          <header class="page-head">
+            <h2>Modo travieso</h2>
+            <p>Una mascota suelta por toda la pantalla: pasea, te trae notas y memes, persigue el ratón y se enfada si la
+              arrastras o le quitas sus cosas.</p>
+          </header>
+          <div class="feature" data-feature="mischief">
+            <label for="mischief">Activar el modo travieso<small>También desde la bandeja del sistema, donde «¡Quieta!» la manda a dormir 10 minutos</small></label>
+            <input id="mischief" type="checkbox" class="toggle" />
+          </div>
+          <div class="feature-body" data-body="mischief">
+            <fieldset>
+              <legend>Personaje</legend>
+              <div class="picker" id="mischiefTheme" role="radiogroup" aria-label="Personaje del modo travieso"></div>
+            </fieldset>
+            <fieldset>
+              <legend>Carácter</legend>
+              <div class="row">
+                <label>Nivel de travesuras<small id="mischiefLevel-help"></small></label>
+                <div class="seg" id="mischiefLevel">
+                  <button data-v="calm">Tranquila</button>
+                  <button data-v="normal">Normal</button>
+                  <button data-v="chaos">Caos</button>
+                </div>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>Qué puede hacer</legend>
+              <div class="row">
+                <label for="mischiefCursor">Robarte el ratón<small>Lo arrastra un par de segundos; muévelo con fuerza o haz clic para soltarlo. Nunca mientras arrastras algo</small></label>
+                <input id="mischiefCursor" type="checkbox" class="toggle" />
+              </div>
+              <div class="row">
+                <label for="mischiefNotes">Traer notas y memes<small>Ventanitas que puedes mover o cerrar… aunque no le hará gracia</small></label>
+                <input id="mischiefNotes" type="checkbox" class="toggle" />
+              </div>
+              <div class="row">
+                <label for="mischiefAgents">Avisarte de tus agentes<small>Te trae una nota cuando una conversación te necesita, con un botón para ir a ella</small></label>
+                <input id="mischiefAgents" type="checkbox" class="toggle" />
+              </div>
+              <div class="row">
+                <label for="mischiefTracks">Dejar huellas<small>Se borran solas a los pocos segundos</small></label>
+                <input id="mischiefTracks" type="checkbox" class="toggle" />
+              </div>
+            </fieldset>
+          </div>
+        </section>
+
+        <!-- ===================================================== General -->
+        <section class="page" data-page="general" hidden>
+          <header class="page-head">
+            <h2>General</h2>
+            <p>Apariencia, integración con Claude Code y actualizaciones.</p>
+          </header>
           <fieldset>
             <legend>Apariencia</legend>
             <div class="row">
@@ -102,183 +296,6 @@
               </div>
             </div>
           </fieldset>
-
-          <fieldset>
-            <legend>Conversaciones</legend>
-            <div class="row">
-              <label for="idleMinutes">Las terminadas siguen visibles<small>Después pasan a «dormidas ocultas»</small></label>
-              <div class="range"><input id="idleMinutes" type="range" min="0" max="60" step="1" /><output></output></div>
-            </div>
-            <div class="row">
-              <label for="showAllOpen">Mostrar todas las conversaciones abiertas<small>aunque lleven rato inactivas</small></label>
-              <input id="showAllOpen" type="checkbox" class="toggle" />
-            </div>
-            <div class="row">
-              <label for="showSubagents">Mostrar subagentes<small>En el dock, como cabecitas junto a su conversación; en las mascotas, como mascotas pequeñas</small></label>
-              <input id="showSubagents" type="checkbox" class="toggle" />
-            </div>
-            <div class="row">
-              <label for="celebrate">Celebrar cuando termina<small>Aviso de «Terminado» con confeti</small></label>
-              <input id="celebrate" type="checkbox" class="toggle" />
-            </div>
-          </fieldset>
-        </section>
-
-        <!-- ===================================================== Personajes -->
-        <section class="page" data-page="characters" hidden>
-          <header class="page-head">
-            <h2>Personajes</h2>
-            <p>El aspecto de cada agente: las cabezas del dock y, si las activas, las mascotas.</p>
-          </header>
-          <fieldset>
-            <legend>Temática</legend>
-            <div class="themes" id="themes" role="radiogroup" aria-label="Temática"></div>
-          </fieldset>
-          <fieldset>
-            <legend>Color</legend>
-            <div class="row">
-              <label>Modo</label>
-              <div class="seg" id="colorMode">
-                <button data-v="auto">Uno por sesión</button>
-                <button data-v="fixed">Fijo</button>
-              </div>
-            </div>
-            <div class="row">
-              <span class="help" id="color-help"></span>
-              <div class="swatches" id="swatches"></div>
-            </div>
-          </fieldset>
-        </section>
-
-        <!-- ===================================================== Mascotas -->
-        <section class="page" data-page="pets" hidden>
-          <header class="page-head">
-            <h2>Mascotas</h2>
-            <p>Personajes que pasean por la barra de tareas, uno por conversación.</p>
-          </header>
-          <div class="callout" id="pets-off">
-            <span>Ahora mismo están ocultas: la vista es «Solo dock».</span>
-            <button type="button" class="ghost small" id="pets-on">Mostrar también las mascotas</button>
-          </div>
-          <fieldset>
-            <legend>Mascota</legend>
-            <div class="row">
-              <label for="scale">Tamaño</label>
-              <div class="range"><input id="scale" type="range" min="2" max="5" step="1" /><output></output></div>
-            </div>
-            <div class="row">
-              <label for="speed">Velocidad</label>
-              <div class="range"><input id="speed" type="range" min="0.5" max="2" step="0.25" /><output></output></div>
-            </div>
-            <div class="row">
-              <label for="hat">Casco de minero al trabajar</label>
-              <input id="hat" type="checkbox" class="toggle" />
-            </div>
-          </fieldset>
-          <fieldset>
-            <legend>Paseo</legend>
-            <div class="row">
-              <label>Zona de paseo</label>
-              <div class="seg" id="zone">
-                <button data-v="left">Izquierda</button>
-                <button data-v="center">Centro</button>
-                <button data-v="right">Derecha</button>
-                <button data-v="all">Toda</button>
-              </div>
-            </div>
-            <div class="row">
-              <label for="maxPets">Máximo de mascotas</label>
-              <div class="range"><input id="maxPets" type="range" min="1" max="12" step="1" /><output></output></div>
-            </div>
-          </fieldset>
-          <fieldset>
-            <legend>Bocadillo</legend>
-            <div class="styles" id="bubbleStyle">
-              <button data-v="pixel"><span class="bubble style-pixel show mini">Pixel</span></button>
-              <button data-v="comic"><span class="bubble style-comic show mini">Cómic</span></button>
-              <button data-v="dark"><span class="bubble style-dark show mini">Terminal</span></button>
-              <button data-v="glass"><span class="bubble style-glass show mini">Cristal</span></button>
-            </div>
-            <div class="row">
-              <label>Tamaño del texto</label>
-              <div class="seg" id="bubbleSize">
-                <button data-v="S">S</button>
-                <button data-v="M">M</button>
-                <button data-v="L">L</button>
-              </div>
-            </div>
-            <div class="row">
-              <label>Color de acento</label>
-              <div class="swatches" id="accent"></div>
-            </div>
-            <div class="row">
-              <label for="bubbleDetail">Mostrar tarea / última respuesta</label>
-              <input id="bubbleDetail" type="checkbox" class="toggle" />
-            </div>
-          </fieldset>
-        </section>
-
-        <!-- ===================================================== Travieso -->
-        <section class="page" data-page="mischief" hidden>
-          <header class="page-head">
-            <h2>Modo travieso</h2>
-            <p>Una de tus mascotas suelta por toda la pantalla: pasea, se echa la siesta, te trae notas y memes, persigue el
-              ratón y se enfada si la arrastras o le quitas sus cosas. Si te agobia, en la bandeja tienes «¡Quieta!».</p>
-          </header>
-          <fieldset>
-            <legend>Mascota traviesa</legend>
-            <div class="row">
-              <label for="mischief">Activar el modo travieso<small>También desde la bandeja del sistema</small></label>
-              <input id="mischief" type="checkbox" class="toggle" />
-            </div>
-            <div class="row">
-              <label>Personaje</label>
-              <div class="seg wrap" id="mischiefTheme">
-                <button data-v="auto">El de siempre</button>
-                <button data-v="classic">Bichito</button>
-                <button data-v="cat">Gatete</button>
-                <button data-v="slime">Slime</button>
-                <button data-v="ghost">Fantasmita</button>
-                <button data-v="knight">Caballero</button>
-                <button data-v="wizard">Mago</button>
-              </div>
-            </div>
-            <div class="row">
-              <label>Nivel de travesuras</label>
-              <div class="seg" id="mischiefLevel">
-                <button data-v="calm">Tranquila</button>
-                <button data-v="normal">Normal</button>
-                <button data-v="chaos">Caos</button>
-              </div>
-            </div>
-          </fieldset>
-          <fieldset>
-            <legend>Qué puede hacer</legend>
-            <div class="row">
-              <label for="mischiefCursor">Robarte el ratón<small>Lo arrastra un par de segundos; muévelo con fuerza o haz clic para soltarlo. Nunca mientras arrastras algo</small></label>
-              <input id="mischiefCursor" type="checkbox" class="toggle" />
-            </div>
-            <div class="row">
-              <label for="mischiefNotes">Traer notas y memes<small>Ventanitas que puedes mover o cerrar… aunque no le hará gracia</small></label>
-              <input id="mischiefNotes" type="checkbox" class="toggle" />
-            </div>
-            <div class="row">
-              <label for="mischiefAgents">Avisarte de tus agentes<small>Te trae una nota cuando una conversación te necesita, con un botón para ir a ella</small></label>
-              <input id="mischiefAgents" type="checkbox" class="toggle" />
-            </div>
-            <div class="row">
-              <label for="mischiefTracks">Dejar huellas<small>Se borran solas a los pocos segundos</small></label>
-              <input id="mischiefTracks" type="checkbox" class="toggle" />
-            </div>
-          </fieldset>
-        </section>
-
-        <!-- ===================================================== General -->
-        <section class="page" data-page="general" hidden>
-          <header class="page-head">
-            <h2>General</h2>
-            <p>Integración con Claude Code y actualizaciones de la app.</p>
-          </header>
           <fieldset>
             <legend>Integración</legend>
             <div class="row">
@@ -296,15 +313,21 @@
               <button id="update-action" class="ghost" type="button">Buscar ahora</button>
             </div>
             <div class="row">
-              <label for="autoUpdate">Buscar actualizaciones automáticamente<small>cada 6 horas; instalar siempre lo decides tú</small></label>
+              <label for="autoUpdate">Buscar actualizaciones automáticamente<small>Cada 6 horas; instalar siempre lo decides tú</small></label>
               <input id="autoUpdate" type="checkbox" class="toggle" />
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>Restablecer</legend>
+            <div class="row">
+              <label>Volver a los ajustes de fábrica<small>Personajes, colores, vistas y avisos. No toca los hooks</small></label>
+              <button id="reset" class="ghost danger" type="button">Restablecer todo</button>
             </div>
           </fieldset>
         </section>
 
         <footer>
           <span id="saved" class="saved" role="status">Guardado</span>
-          <button id="reset" class="ghost" type="button">Restablecer todo</button>
         </footer>
       </section>
     </main>

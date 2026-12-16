@@ -130,18 +130,23 @@ button { font: inherit; color: inherit; }
   height: 16px;
   flex: none;
 }
-.nav-badge {
-  margin-left: auto;
-  font-size: 11px;
-  font-weight: 400;
+.nav-group {
+  margin: 14px 10px 4px;
+  font: 400 10px/1 var(--pixel);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
   color: var(--muted);
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  padding: 0 7px;
-  line-height: 18px;
 }
-.nav-badge[hidden] { display: none; }
+/* On/off dot of the three places agents show up. */
+.nav-state {
+  margin-left: auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  border: 1.5px solid var(--line-strong);
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.nav-state.on { background: var(--accent); border-color: var(--accent); }
 @keyframes grow { from { transform: scaleY(0); } }
 
 .pv {
@@ -183,10 +188,12 @@ button { font: inherit; color: inherit; }
   border: 1px solid var(--line);
   border-radius: 12px;
   overflow: hidden;
-  background: linear-gradient(#2c4d78, #5d8ec4);
+  background: #2d4c7c;
   box-shadow: var(--shadow);
 }
-#preview {
+.stage-wrap.mischief { height: 220px; background: #3b2f6b; }
+#preview,
+#mischief-preview {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -266,21 +273,6 @@ legend {
   font-size: 12px;
 }
 .help { color: var(--muted); font-size: 12px; }
-
-.callout {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 16px;
-  padding: 10px 12px 10px 14px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--accent) 9%, var(--panel));
-  font-size: 13px;
-  animation: fade-up 0.25s var(--ease);
-}
-.callout[hidden] { display: none; }
 
 /* segmented control */
 .seg {
@@ -388,45 +380,21 @@ legend {
 
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* bubble style cards */
-.styles {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--line);
-}
-.styles button {
-  height: 64px;
-  display: grid;
-  place-items: center;
-  background: linear-gradient(#2c4d78, #5d8ec4);
-  border: 2px solid transparent;
-  border-radius: 10px;
-  cursor: pointer;
-  transition: border-color 0.15s, transform 0.12s var(--ease);
-}
-.styles button:hover { transform: translateY(-2px); }
-.styles button.on { border-color: var(--accent); }
-.styles .bubble {
-  position: static;
-  transform: none;
-  animation: none;
-  pointer-events: none;
-}
-.styles .bubble::before,
-.styles .bubble::after { display: none; }
-
-/* theme cards: a splash scene on top, name and blurb below */
-.themes {
+/* Option cards: a picture on top (a splash scene, a bubble sample) and a
+   name with a line of help below. Characters, mischief and bubble styles. */
+.picker {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
   gap: 12px;
 }
-.theme {
+.picker.compact {
+  grid-template-columns: repeat(4, 1fr);
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.option {
   display: flex;
   flex-direction: column;
-  gap: 0;
   padding: 0;
   overflow: hidden;
   color: var(--text);
@@ -437,28 +405,68 @@ legend {
   cursor: pointer;
   transition: border-color 0.15s, background-color 0.15s, transform 0.12s var(--ease);
 }
-.theme:hover { border-color: var(--line-strong); transform: translateY(-2px); }
-.theme:active { transform: translateY(0) scale(0.98); }
-.theme.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
-.theme canvas {
-  display: block;
+.option:hover { border-color: var(--line-strong); transform: translateY(-2px); }
+.option:active { transform: translateY(0) scale(0.98); }
+.option.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel)); }
+.option-art {
+  display: grid;
+  place-items: center;
   width: 100%;
+  border-bottom: 2px solid var(--line);
+}
+canvas.option-art {
+  display: block;
   height: auto;
   aspect-ratio: 64 / 44;
   image-rendering: pixelated;
-  border-bottom: 2px solid var(--line);
 }
-.theme.on canvas { border-bottom-color: var(--accent); }
-.theme-text { display: flex; flex-direction: column; gap: 3px; padding: 9px 11px 11px; }
-.theme strong { font: 400 12px/1.2 var(--pixel); }
-.theme span { font-size: 11px; line-height: 1.3; color: var(--muted); }
+span.option-art { height: 58px; background: #2d4c7c; }
+.option.on .option-art { border-bottom-color: var(--accent); }
+.option-text { display: flex; flex-direction: column; gap: 3px; padding: 9px 11px 11px; }
+.option strong { font: 400 12px/1.2 var(--pixel); }
+.option-text span { font-size: 11px; line-height: 1.3; color: var(--muted); }
+.picker.compact .option-text { padding: 7px 10px 8px; }
+.option .bubble {
+  position: static;
+  transform: none;
+  animation: none;
+  pointer-events: none;
+}
+.option .bubble::before,
+.option .bubble::after { display: none; }
+
+/* The switch at the top of Dock, Mascotas and Travieso. While it's off the
+   rest of the page fades a little but stays usable: set it up, then turn it on. */
+.feature {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--raised);
+  transition: border-color 0.15s, background-color 0.15s;
+}
+.feature.on {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+}
+.feature label { flex: 1; font-weight: 600; }
+.feature small { display: block; margin-top: 2px; font-weight: 400; color: var(--muted); font-size: 12px; }
+.feature .toggle:disabled { opacity: 0.55; cursor: not-allowed; }
+.feature-body { transition: opacity 0.2s; }
+.feature-body.off { opacity: 0.62; }
+.page-foot { margin: 16px 0 0; line-height: 1.5; }
 
 footer {
+  position: sticky;
+  bottom: 0;
   display: flex;
   justify-content: flex-end;
-  align-items: center;
-  gap: 14px;
-  margin-top: 28px;
+  margin-top: 12px;
+  pointer-events: none;
 }
 .ghost {
   color: var(--text);
@@ -472,6 +480,8 @@ footer {
 .ghost:hover { background: var(--raised); }
 .ghost:active { transform: scale(0.98); }
 .ghost:disabled { opacity: 0.5; cursor: default; transform: none; }
+.ghost.danger { color: var(--danger); }
+.ghost.danger:hover { border-color: var(--danger); }
 .version { font-variant-numeric: tabular-nums; color: var(--accent); }
 #update-message.error,
 #hooks-message.error { color: var(--danger); }
@@ -495,10 +505,6 @@ footer {
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
-}
-.dockpos-row.off {
-  opacity: 0.45;
-  pointer-events: none;
 }
 .screen {
   position: relative;
@@ -553,16 +559,4 @@ button.ghost.on { color: var(--text); border-color: var(--accent); }
     animation: none !important;
     transition: none !important;
   }
-}
-
-/* Mischief: seven characters don't fit in one line at the narrow width. */
-.seg.wrap {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  max-width: 420px;
-  flex: 0 1 auto;
-}
-.nav-badge.on {
-  color: var(--accent, #d97757);
-  border-color: currentColor;
 }

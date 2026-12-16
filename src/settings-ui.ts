@@ -2,7 +2,8 @@ import "@fontsource/silkscreen/latin-400.css";
 import "./bubbles.css";
 import "./settings.css";
 import { SPLASH_H, SPLASH_W, drawSplash } from "./splash";
-import { GLYPH_Z, THEMES, drawAlert, drawGlyph, drawPet, drawTarget, drawThought, themeOf, themePalette, type Pose, type ThemeDef } from "./art";
+import { TASKBAR_H, drawDesktop, drawMischief } from "./scenes";
+import { GLYPH_Z, THEMES, drawAlert, drawGlyph, drawPet, drawTarget, drawThought, themeOf, themePalette, type Pose, type ThemeDef, type ThemeId } from "./art";
 import { HEAD_H, HEAD_W, drawHead, type HeadState } from "./heads";
 import { icon, type IconName } from "./icons";
 import { DEFAULTS, PRESET_COLORS, applyAppearance, isTauri, loadSettings, onSettings, saveSettings, type HooksStatus, type Settings, type UpdateStatus } from "./settings";
@@ -14,12 +15,22 @@ applyAppearance(S.appearance);
 let previewState: PreviewState = "working";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const stillMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 // ---------------------------------------------------------------------------
-// Sections (sidebar). The dock comes first; with "Solo mascotas" we open there.
+// Sections (sidebar)
 // ---------------------------------------------------------------------------
-type Page = "dock" | "characters" | "pets" | "mischief" | "general";
-let page: Page = S.view === "pets" ? "pets" : "dock";
+type Page = "characters" | "conversations" | "dock" | "pets" | "mischief" | "general";
+/** Which preview goes with each page. */
+const PREVIEW: Record<Page, "pv-dock" | "pv-pets" | "pv-mischief"> = {
+  characters: "pv-dock",
+  conversations: "pv-dock",
+  dock: "pv-dock",
+  pets: "pv-pets",
+  mischief: "pv-mischief",
+  general: "pv-dock",
+};
+let page: Page = "characters";
 function showPage(p: Page) {
   page = p;
   for (const b of $("nav").querySelectorAll<HTMLButtonElement>("button[data-page]")) {
@@ -27,8 +38,7 @@ function showPage(p: Page) {
     else b.removeAttribute("aria-current");
   }
   for (const s of document.querySelectorAll<HTMLElement>("section.page")) s.hidden = s.dataset.page !== p;
-  $("pv-dock").hidden = p === "pets";
-  $("pv-pets").hidden = p !== "pets";
+  for (const id of ["pv-dock", "pv-pets", "pv-mischief"]) $(id).hidden = PREVIEW[p] !== id;
   $("form").scrollTop = 0;
 }
 for (const el of $("nav").querySelectorAll<HTMLElement>(".nav-icon")) el.innerHTML = icon(el.dataset.icon as IconName);
@@ -36,12 +46,6 @@ $("nav").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-page]");
   if (b) showPage(b.dataset.page as Page);
 });
-$("pets-on").addEventListener("click", () => update({ view: "both" }));
-function renderPetsOff() {
-  const off = S.view === "dock";
-  $("pets-off").hidden = !off;
-  $("pets-badge").hidden = !off;
-}
 
 // ---------------------------------------------------------------------------
 // Saving (debounced) + "Guardado" flash
@@ -71,13 +75,19 @@ function update(patch: Partial<Settings>) {
 // ---------------------------------------------------------------------------
 // Controls
 // ---------------------------------------------------------------------------
+/** Buttons with data-v, one of them on: segmented controls and option cards. */
 function segmented<K extends keyof Settings>(id: string, key: K) {
   const root = $(id);
   root.addEventListener("click", (e) => {
     const b = (e.target as HTMLElement).closest("button");
     if (b?.dataset.v) update({ [key]: b.dataset.v } as Partial<Settings>);
   });
-  return () => root.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === String(S[key])));
+  return () =>
+    root.querySelectorAll("button").forEach((b) => {
+      const on = b.dataset.v === String(S[key]);
+      b.classList.toggle("on", on);
+      if (b.getAttribute("role") === "radio") b.setAttribute("aria-checked", String(on));
+    });
 }
 
 function range<K extends keyof Settings>(id: string, key: K, fmt: (v: number) => string) {
@@ -123,7 +133,8 @@ function renderSwatches() {
   const root = $("swatches");
   root.replaceChildren();
   const auto = S.colorMode === "auto";
-  $("color-help").textContent = auto ? "Colores en rotación" : "Color de todas";
+  $("color-help").textContent = auto ? "Cada conversación coge el siguiente color de la lista" : "Todas las conversaciones con el mismo color";
+  $("swatches-help").textContent = auto ? "Marca los colores que entran en la rotación" : "Elige el color";
   const all = [...new Set([...PRESET_COLORS, ...S.autoColors, S.color])];
   for (const c of all) {
     const on = auto ? S.autoColors.includes(c) : S.color === c;
@@ -145,51 +156,117 @@ function renderAccent() {
   root.append(customColor(S.bubbleAccent, (c) => update({ bubbleAccent: c })));
 }
 
-// Theme cards: each has its own tiny animated canvas.
-const themeCards: { def: ThemeDef | null; canvas: HTMLCanvasElement; button: HTMLButtonElement }[] = [];
-{
-  const root = $("themes");
-  for (const def of [...THEMES, null]) {
+// ---------------------------------------------------------------------------
+// Character picker: splash cards, used for the general look and for mischief.
+// ---------------------------------------------------------------------------
+interface Choice {
+  v: string;
+  name: string;
+  desc: () => string;
+  /** What the card shows: a theme's splash or the mix. */
+  scene: () => ThemeId | "mix";
+  colors: (i: number) => string[];
+}
+type Picker = { render: () => void; draw: (t: number) => void };
+
+/** Colour a theme would wear in its card. */
+const cardColors = (i: number) => (S.colorMode === "fixed" ? [S.color] : [S.autoColors[i % S.autoColors.length] ?? S.color]);
+const allColors = () => (S.colorMode === "fixed" ? [S.color] : S.autoColors.length ? S.autoColors : [S.color]);
+
+function picker<K extends keyof Settings>(id: string, key: K, choices: Choice[]): Picker {
+  const root = $(id);
+  const cards = choices.map((ch) => {
     const button = document.createElement("button");
-    button.className = "theme";
-    button.dataset.v = def?.id ?? "mix";
+    button.type = "button";
+    button.className = "option";
+    button.dataset.v = ch.v;
     button.setAttribute("role", "radio");
     const canvas = document.createElement("canvas");
     canvas.width = SPLASH_W;
     canvas.height = SPLASH_H;
+    canvas.className = "option-art";
     const name = document.createElement("strong");
-    name.textContent = def?.name ?? "Mezcla";
+    name.textContent = ch.name;
     const desc = document.createElement("span");
-    desc.textContent = def?.desc ?? "Un tema distinto por conversación";
-    const text = document.createElement("div");
-    text.className = "theme-text";
+    const text = document.createElement("span");
+    text.className = "option-text";
     text.append(name, desc);
     button.append(canvas, text);
-    button.addEventListener("click", () => update({ theme: button.dataset.v! }));
+    button.addEventListener("click", () => update({ [key]: ch.v } as Partial<Settings>));
     root.append(button);
-    themeCards.push({ def, canvas, button });
-  }
-}
-const renderThemes = () =>
-  themeCards.forEach(({ button }) => {
-    const on = button.dataset.v === S.theme;
-    button.classList.toggle("on", on);
-    button.setAttribute("aria-checked", String(on));
+    return { ch, button, canvas, desc };
   });
+  return {
+    render() {
+      for (const { ch, button, desc } of cards) {
+        const on = String(S[key]) === ch.v;
+        button.classList.toggle("on", on);
+        button.setAttribute("aria-checked", String(on));
+        desc.textContent = ch.desc();
+      }
+    },
+    draw(t) {
+      // Only while its page is on screen; frozen on a good frame if the
+      // system asks for less motion.
+      if (!root.offsetParent) return;
+      const at = stillMotion.matches ? 1.4 : t;
+      cards.forEach(({ ch, canvas }, i) => drawSplash(canvas.getContext("2d")!, ch.scene(), at + i * 0.37, ch.colors(i)));
+    },
+  };
+}
 
-const stillMotion = matchMedia("(prefers-reduced-motion: reduce)");
-function drawThemeCards() {
-  // Only while the Personajes page is on screen; frozen on a good frame if
-  // the system asks for less motion.
-  if (!document.getElementById("themes")?.offsetParent) return;
-  const at = stillMotion.matches ? 1.4 : t;
-  for (const [i, { def, canvas }] of themeCards.entries()) {
-    const c = canvas.getContext("2d")!;
-    // Mix gets the whole rotation; a theme, the colour it would wear.
-    const colors = S.colorMode === "fixed" ? [S.color] : def ? [S.autoColors[i % S.autoColors.length] ?? S.color] : S.autoColors.length ? S.autoColors : [S.color];
-    drawSplash(c, def?.id ?? "mix", at + i * 0.37, colors);
+const themeChoices: Choice[] = [
+  ...THEMES.map((th, i) => ({ v: th.id, name: th.name, desc: () => th.desc, scene: () => th.id, colors: () => cardColors(i) })),
+  { v: "mix", name: "Mezcla", desc: () => "Un personaje distinto por conversación", scene: () => "mix" as const, colors: allColors },
+];
+/** The mischief pet's own pick; "auto" follows Personajes (the first theme for Mezcla). */
+const mischiefBase = () => (S.theme === "mix" ? THEMES[0] : themeOf(S.theme));
+const mischiefColor = () => (S.colorMode === "fixed" ? S.color : (S.autoColors.length ? S.autoColors : DEFAULTS.autoColors)[0]);
+const mischiefChoices: Choice[] = [
+  { v: "auto", name: "El de siempre", desc: () => `El de Personajes: ${mischiefBase().name}`, scene: () => mischiefBase().id, colors: () => [mischiefColor()] },
+  ...THEMES.map((th) => ({ v: th.id, name: th.name, desc: () => th.desc, scene: () => th.id, colors: () => [mischiefColor()] })),
+];
+const pickers = [picker("themes", "theme", themeChoices), picker("mischiefTheme", "mischiefTheme", mischiefChoices)];
+
+// ---------------------------------------------------------------------------
+// Where agents show up: dock, pets (both stored in `view`) and mischief.
+// ---------------------------------------------------------------------------
+const dockOn = () => S.view !== "pets";
+const petsOn = () => S.view !== "dock";
+function setView(dock: boolean, pets: boolean) {
+  // With both off you couldn't see your agents at all: the UI never allows it.
+  if (!dock && !pets) return;
+  update({ view: dock && pets ? "both" : pets ? "pets" : "dock" });
+}
+$("dockOn").addEventListener("change", (e) => setView((e.target as HTMLInputElement).checked, petsOn()));
+$("petsOn").addEventListener("change", (e) => setView(dockOn(), (e.target as HTMLInputElement).checked));
+
+function renderFeatures() {
+  const state = { dock: dockOn(), pets: petsOn(), mischief: S.mischief };
+  const dock = $<HTMLInputElement>("dockOn");
+  const pets = $<HTMLInputElement>("petsOn");
+  dock.checked = state.dock;
+  pets.checked = state.pets;
+  // The only view left on can't be switched off.
+  dock.disabled = state.dock && !state.pets;
+  pets.disabled = state.pets && !state.dock;
+  $("dockOn-help").textContent = dock.disabled ? "Para ocultarlo, activa antes las mascotas: sin ninguno no verías a tus agentes" : "Junto a la barra de tareas";
+  $("petsOn-help").textContent = pets.disabled ? "Para ocultarlas, activa antes el dock: sin ninguno no verías a tus agentes" : state.pets ? "Una por conversación" : "Ahora mismo tus agentes solo están en el dock";
+  for (const [k, on] of Object.entries(state)) {
+    const body = document.querySelector<HTMLElement>(`[data-body="${k}"]`)!;
+    body.classList.toggle("off", !on);
+    document.querySelector(`[data-feature="${k}"]`)!.classList.toggle("on", on);
+    const dot = document.querySelector<HTMLElement>(`[data-state-of="${k}"]`)!;
+    dot.classList.toggle("on", on);
+    dot.title = on ? "Activado" : "Desactivado";
   }
 }
+
+const LEVEL_HELP: Record<Settings["mischiefLevel"], string> = {
+  calm: "Casi siempre paseando o echándose la siesta",
+  normal: "Alguna travesura de vez en cuando",
+  chaos: "No para quieta y se enfada enseguida",
+};
 
 // Dock position: five spots on a tiny screen, plus "custom" (set by dragging the dock).
 {
@@ -202,7 +279,6 @@ function drawThemeCards() {
 }
 function renderDockPosition() {
   const custom = S.dockPosition === "custom";
-  $("dockpos-row").classList.toggle("off", S.view === "pets");
   // "Custom" with nothing saved yet behaves like bottom-right.
   const shown = custom && !S.dockOffset ? "bottom-right" : S.dockPosition;
   for (const b of $("dockpos").querySelectorAll<HTMLButtonElement>("button.spot")) {
@@ -229,24 +305,22 @@ function renderDockPosition() {
 }
 
 const renderers = [
-  renderThemes,
-  segmented("view", "view"),
+  ...pickers.map((p) => p.render),
+  renderFeatures,
   segmented("appearance", "appearance"),
   () => applyAppearance(S.appearance),
-  renderPetsOff,
   renderDockPosition,
   segmented("colorMode", "colorMode"),
   segmented("bubbleStyle", "bubbleStyle"),
   segmented("bubbleSize", "bubbleSize"),
   segmented("zone", "zone"),
-  segmented("mischiefTheme", "mischiefTheme"),
   segmented("mischiefLevel", "mischiefLevel"),
+  () => ($("mischiefLevel-help").textContent = LEVEL_HELP[S.mischiefLevel] ?? ""),
   toggle("mischief", "mischief"),
   toggle("mischiefCursor", "mischiefCursor"),
   toggle("mischiefNotes", "mischiefNotes"),
   toggle("mischiefAgents", "mischiefAgents"),
   toggle("mischiefTracks", "mischiefTracks"),
-  () => ($("mischief-badge").hidden = !S.mischief),
   range("scale", "scale", (v) => `x${v}`),
   range("speed", "speed", (v) => `${v}×`),
   range("idleMinutes", "idleMinutes", (v) => (v === 0 ? "Al momento" : `${v} min`)),
@@ -266,7 +340,9 @@ function render() {
   renderBubble();
 }
 
-$("reset").addEventListener("click", () => update({ ...DEFAULTS, autoColors: [...DEFAULTS.autoColors] }));
+$("reset").addEventListener("click", () => {
+  if (confirm("¿Restablecer todos los ajustes? Los hooks de Claude Code no se tocan.")) update({ ...DEFAULTS, autoColors: [...DEFAULTS.autoColors], hooksEnabled: S.hooksEnabled });
+});
 $("preview-states").addEventListener("click", (e) => {
   const b = (e.target as HTMLElement).closest("button");
   if (!b?.dataset.state) return;
@@ -380,20 +456,25 @@ function renderBubble() {
   el.querySelector(".detail")?.append(s.detail);
 }
 
-const canvas = $<HTMLCanvasElement>("preview");
-const ctx = canvas.getContext("2d")!;
-let PW = 0;
-let PH = 0;
-new ResizeObserver(() => {
-  const r = canvas.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
-  PW = r.width;
-  PH = r.height;
-  canvas.width = Math.round(PW * dpr);
-  canvas.height = Math.round(PH * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.imageSmoothingEnabled = false;
-}).observe(canvas);
+/** A canvas sized to its box in CSS pixels, crisp on any DPI. */
+function stage(id: string) {
+  const cv = $<HTMLCanvasElement>(id);
+  const c = cv.getContext("2d")!;
+  const box = { w: 0, h: 0 };
+  new ResizeObserver(() => {
+    const r = cv.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    box.w = r.width;
+    box.h = r.height;
+    cv.width = Math.round(box.w * dpr);
+    cv.height = Math.round(box.h * dpr);
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.imageSmoothingEnabled = false;
+  }).observe(cv);
+  return { cv, c, box };
+}
+const pets = stage("preview");
+const mischiefStage = stage("mischief-preview");
 
 let t = 0;
 let x = 0;
@@ -402,24 +483,22 @@ let lift = 0;
 let vy = 0;
 let zT = 0;
 const zs: { x: number; y: number; life: number }[] = [];
+/** Chips of rock flying off the pick. */
+const chips: { x: number; y: number; vx: number; vy: number; life: number; col: string }[] = [];
+let lastSwing = 0;
 let last = performance.now();
 
-function frame(now: number) {
-  // The first rAF timestamp can be earlier than performance.now(): never go back in time.
-  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
-  last = now;
-  t += dt;
+function drawPetsPreview(dt: number, now: number) {
+  const { c: ctx, box } = pets;
+  const PW = box.w;
+  const PH = box.h;
+  if (!PW || !$("pv-pets").offsetParent) return;
   const sc = Math.min(5, S.scale + 1); // a bit bigger than on the taskbar, but fits the box
-  const ground = PH - 28;
-  ctx.clearRect(0, 0, PW, PH);
-
-  // Ground: a strip of "taskbar".
-  ctx.fillStyle = "#1c1a22";
-  ctx.fillRect(0, ground, PW, PH - ground);
-  ctx.fillStyle = "#2a2733";
-  ctx.fillRect(0, ground, PW, 2);
-
+  const ground = PH - TASKBAR_H;
   const st = previewState;
+  ctx.clearRect(0, 0, PW, PH);
+  drawDesktop(ctx, PW, PH, t, { night: st === "waiting", flash: st === "attention" });
+
   // Simple motion: thinking paces, attention hops, others stay put.
   if (st === "thinking") {
     x += dir * 26 * S.speed * dt;
@@ -445,8 +524,20 @@ function frame(now: number) {
 
   const color = S.colorMode === "fixed" ? S.color : S.autoColors[Math.floor(t / 3) % S.autoColors.length] ?? S.color;
   const theme = S.theme === "mix" ? THEMES[Math.floor(t / 3) % THEMES.length] : themeOf(S.theme);
-  if (pose === "mine") drawTarget(ctx, theme.tool, cx + 18 * sc, ground, sc, swing);
-  const box = drawPet(ctx, cx, ground, {
+  if (pose === "mine") {
+    drawTarget(ctx, theme.tool, cx + 18 * sc, ground, sc, swing);
+    // Every strike knocks off a few chips.
+    if (swing === 3 && lastSwing !== 3) {
+      for (let i = 0; i < 4; i++)
+        chips.push({ x: cx + 16 * sc, y: ground - 5 * sc, vx: 30 + Math.random() * 70, vy: -(90 + Math.random() * 80), life: 0.7, col: i % 2 ? "#ffd84a" : "#9a948a" });
+    }
+  }
+  lastSwing = swing;
+  // Its shadow on the taskbar edge.
+  ctx.fillStyle = "rgba(0,0,0,0.28)";
+  const sw = Math.max(6, 9 * sc - Math.round(lift / 3));
+  ctx.fillRect(Math.round(cx - sw), ground - 1, sw * 2, 2);
+  const box2 = drawPet(ctx, cx, ground, {
     theme,
     frame: Math.floor(t * 60),
     palette: themePalette(theme, color),
@@ -463,13 +554,26 @@ function frame(now: number) {
     swing,
     lift: Math.round(lift / sc) * sc,
   });
-  if (st === "thinking") drawThought(ctx, cx, box.headY, dir, sc, t);
-  if (st === "attention") drawAlert(ctx, cx, box.headY, sc, now);
+  for (let i = chips.length - 1; i >= 0; i--) {
+    const p = chips[i];
+    p.life -= dt;
+    p.vy += 520 * dt;
+    p.x += p.vx * dt;
+    p.y = Math.min(ground - 2, p.y + p.vy * dt);
+    if (p.life <= 0) {
+      chips.splice(i, 1);
+      continue;
+    }
+    ctx.fillStyle = p.col;
+    ctx.fillRect(Math.round(p.x / 2) * 2, Math.round(p.y / 2) * 2, 2, 2);
+  }
+  if (st === "thinking") drawThought(ctx, cx, box2.headY, dir, sc, t);
+  if (st === "attention") drawAlert(ctx, cx, box2.headY, sc, now);
   if (st === "waiting") {
     zT -= dt;
     if (zT <= 0) {
       zT = 1.2;
-      zs.push({ x: cx + 6 * sc, y: box.headY, life: 2.4 });
+      zs.push({ x: cx + 6 * sc, y: box2.headY, life: 2.4 });
     }
   } else zs.length = 0;
   for (let i = zs.length - 1; i >= 0; i--) {
@@ -485,7 +589,27 @@ function frame(now: number) {
     drawGlyph(ctx, GLYPH_Z, z.x, z.y, Math.max(1, sc - 1));
     ctx.globalAlpha = 1;
   }
-  drawThemeCards();
+}
+
+function drawMischiefPreview() {
+  const { c, box } = mischiefStage;
+  if (!box.w || !$("pv-mischief").offsetParent) return;
+  c.clearRect(0, 0, box.w, box.h);
+  const th = S.mischiefTheme && S.mischiefTheme !== "auto" ? themeOf(S.mischiefTheme) : mischiefBase();
+  const pace = { calm: 0.75, normal: 1, chaos: 1.4 }[S.mischiefLevel] ?? 1;
+  drawMischief(c, box.w, box.h, stillMotion.matches ? 3.6 : t, { theme: th, color: mischiefColor(), pace, chaos: S.mischiefLevel === "chaos", scale: 3 });
+}
+
+function frame(now: number) {
+  // The first rAF timestamp can be earlier than performance.now(): never go back in time.
+  const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
+  last = now;
+  t += dt;
+  drawPetsPreview(dt, now);
+  drawMischiefPreview();
+  for (const p of pickers) p.draw(t);
+  const color = S.colorMode === "fixed" ? S.color : S.autoColors[Math.floor(t / 3) % S.autoColors.length] ?? S.color;
+  const theme = S.theme === "mix" ? THEMES[Math.floor(t / 3) % THEMES.length] : themeOf(S.theme);
   drawHeadsPreview(theme, color);
   requestAnimationFrame(frame);
 }
@@ -525,3 +649,9 @@ function drawHeadsPreview(theme: ThemeDef, color: string) {
 render();
 showPage(page);
 requestAnimationFrame(frame);
+
+// For scripted checks in development (settings.html?test).
+if (import.meta.env.DEV) {
+  Object.assign(window, { __settings: { get S() { return S; }, showPage } });
+  if (new URLSearchParams(location.search).has("test")) import("./settings-selftest");
+}
