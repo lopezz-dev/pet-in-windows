@@ -14,6 +14,8 @@ type Desk = {
   bring(spec: unknown): void;
   drop(spec: unknown, x: number, y: number): number;
   agents(list: unknown[]): void;
+  enable(on: boolean): void;
+  running: boolean;
 };
 const d = (window as unknown as { __desk: Desk }).__desk;
 /** Read fresh each time (TS would narrow `mode()` after a check). */
@@ -25,6 +27,7 @@ const X = (f: number) => Math.round(window.innerWidth * f);
 const Y = (f: number) => Math.round(window.innerHeight * f);
 
 function fresh(level = "normal") {
+  d.enable(true);
   d.reset();
   d.autopilot(false);
   d.settings({ mischiefLevel: level, mischiefCursor: true, mischiefNotes: true, mischiefAgents: true, celebrate: true });
@@ -53,6 +56,23 @@ test("Persigue el puntero, lo atrapa y lo arrastra", async () => {
   // It heads off in a random direction: count the distance, not just x.
   const moved = Math.hypot(d.pet.x - from.x, d.pet.y - from.y);
   expect(moved > 20, `mientras lo arrastra, se mueve (${Math.round(moved)} px)`);
+});
+
+test("Al desactivar el modo suelta el puntero y se para del todo", async () => {
+  fresh();
+  d.at(X(0.25), Y(0.5));
+  d.setCursor(X(0.6), Y(0.5));
+  d.chase();
+  await feedCursorToMouth(4000);
+  expect(mode() === "drag", `primero lo arrastra (modo ${mode()})`);
+  d.enable(false);
+  expect(mode() !== "drag" && mode() !== "chase", `ya no lo arrastra (modo ${mode()})`);
+  expect(!d.running, "el bucle se ha parado");
+  const at = { x: d.pet.x, y: d.pet.y };
+  await sleep(600);
+  expect(d.pet.x === at.x && d.pet.y === at.y, "y no se mueve aunque la ventana siga viva");
+  d.enable(true);
+  expect(d.running, "al activarlo vuelve");
 });
 
 test("Si forcejeas con el ratón lo suelta y se enfada", async () => {

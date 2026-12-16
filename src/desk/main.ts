@@ -63,8 +63,14 @@ let scripted = false;
 const cursorHere = () => cursor.x >= 0 && cursor.y >= 0 && cursor.x <= W && cursor.y <= H;
 let prevCursor = { x: -999, y: -999 };
 
+/** Mischief mode is on (in a plain browser it is, unless a test turns it off). */
+let devOff = false;
+const enabled = () => (isTauri ? S.mischief : !devOff);
+
 async function moveRealCursor(x: number, y: number) {
-  if (!isTauri) return;
+  // Never touch the real pointer once the mode or its cursor option is off,
+  // whatever the pet was in the middle of.
+  if (!isTauri || !enabled() || !S.mischiefCursor) return;
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("desk_cursor", { x, y }).catch(() => {});
 }
@@ -882,9 +888,36 @@ window.addEventListener("resize", resize);
 resize();
 
 let last = performance.now();
+let running = true;
+/** Turned off (or its cursor option): let go of everything and stand still. */
+function applyEnabled() {
+  const on = enabled();
+  if (!on || !S.mischiefCursor) {
+    if (pet.grab || pet.mode === "chase" || pet.mode === "drag") {
+      releaseGrab();
+      setMode("idle");
+      pet.wait = 2;
+    }
+  }
+  if (!on && running) {
+    if (pet.carry) dropCarry();
+    queue.length = 0;
+    fixQueue.length = 0;
+    pet.anger = 0;
+    ctx.clearRect(0, 0, W, H);
+  }
+  running = on;
+}
+
 function frame(t: number) {
   const dt = Math.max(0, Math.min(0.05, (t - last) / 1000));
   last = t;
+  // Switched off: the window is hidden, but its page keeps running, so the
+  // loop must stop on its own (it used to keep dragging the pointer).
+  if (!running) {
+    requestAnimationFrame(frame);
+    return;
+  }
   ctx.clearRect(0, 0, W, H);
   const s = t / 1000;
   update(dt);
@@ -905,7 +938,9 @@ say("¡Hola! Vengo a hacer de las mías.", 3);
 // ---------------------------------------------------------------------------
 onSettings((s) => {
   S = s;
+  applyEnabled();
 });
+applyEnabled();
 
 if (isTauri) {
   const { invoke } = await import("@tauri-apps/api/core");
@@ -966,6 +1001,13 @@ if (import.meta.env.DEV) {
       nap: () => setMode("nap", 30),
       say,
       agents: onAgents,
+      enable: (on: boolean) => {
+        devOff = !on;
+        applyEnabled();
+      },
+      get running() {
+        return running;
+      },
       setCursor: (x: number, y: number, down = false) => ((scripted = true), Object.assign(cursor, { x, y, down })),
       settings: (patch: Partial<Settings>) => (S = { ...S, ...patch }),
       autopilot: (on: boolean) => (autopilot = on),
