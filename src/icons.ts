@@ -1,12 +1,13 @@
 // Lucide icons as SVG strings, for templates built with strings (dock) and for
 // filling placeholders (Settings). Only the icons imported here end up in the
 // bundle.
-import { PanelBottom, Palette, PawPrint, Pin, Settings, SquareTerminal, Sun, Moon, SunMoon, X, createElement, type IconNode } from "lucide";
+import { PanelBottom, Palette, PawPrint, Pin, Settings, Sparkles, SquareTerminal, Sun, Moon, SunMoon, X, createElement, type IconNode } from "lucide";
 
 export const ICONS = {
   dock: PanelBottom,
   characters: Palette,
   pets: PawPrint,
+  mischief: Sparkles,
   settings: Settings,
   general: Settings,
   pin: Pin,

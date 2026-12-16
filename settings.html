@@ -23,6 +23,10 @@
             <span class="nav-icon" data-icon="pets"></span>
             <span>Mascotas</span><small class="nav-badge" id="pets-badge">ocultas</small>
           </button>
+          <button type="button" data-page="mischief">
+            <span class="nav-icon" data-icon="mischief"></span>
+            <span>Travieso</span><small class="nav-badge on" id="mischief-badge" hidden>activo</small>
+          </button>
           <button type="button" data-page="general">
             <span class="nav-icon" data-icon="general"></span>
             <span>General</span>
@@ -110,7 +114,7 @@
               <input id="showAllOpen" type="checkbox" class="toggle" />
             </div>
             <div class="row">
-              <label for="showSubagents">Mostrar subagentes<small>En el dock, como contador; en las mascotas, como mascotas pequeñas</small></label>
+              <label for="showSubagents">Mostrar subagentes<small>En el dock, como cabecitas junto a su conversación; en las mascotas, como mascotas pequeñas</small></label>
               <input id="showSubagents" type="checkbox" class="toggle" />
             </div>
             <div class="row">
@@ -210,6 +214,61 @@
             <div class="row">
               <label for="bubbleDetail">Mostrar tarea / última respuesta</label>
               <input id="bubbleDetail" type="checkbox" class="toggle" />
+            </div>
+          </fieldset>
+        </section>
+
+        <!-- ===================================================== Travieso -->
+        <section class="page" data-page="mischief" hidden>
+          <header class="page-head">
+            <h2>Modo travieso</h2>
+            <p>Una de tus mascotas suelta por toda la pantalla: pasea, se echa la siesta, te trae notas y memes, persigue el
+              ratón y se enfada si la arrastras o le quitas sus cosas. Si te agobia, en la bandeja tienes «¡Quieta!».</p>
+          </header>
+          <fieldset>
+            <legend>Mascota traviesa</legend>
+            <div class="row">
+              <label for="mischief">Activar el modo travieso<small>También desde la bandeja del sistema</small></label>
+              <input id="mischief" type="checkbox" class="toggle" />
+            </div>
+            <div class="row">
+              <label>Personaje</label>
+              <div class="seg wrap" id="mischiefTheme">
+                <button data-v="auto">El de siempre</button>
+                <button data-v="classic">Bichito</button>
+                <button data-v="cat">Gatete</button>
+                <button data-v="slime">Slime</button>
+                <button data-v="ghost">Fantasmita</button>
+                <button data-v="knight">Caballero</button>
+                <button data-v="wizard">Mago</button>
+              </div>
+            </div>
+            <div class="row">
+              <label>Nivel de travesuras</label>
+              <div class="seg" id="mischiefLevel">
+                <button data-v="calm">Tranquila</button>
+                <button data-v="normal">Normal</button>
+                <button data-v="chaos">Caos</button>
+              </div>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>Qué puede hacer</legend>
+            <div class="row">
+              <label for="mischiefCursor">Robarte el ratón<small>Lo arrastra un par de segundos; muévelo con fuerza o haz clic para soltarlo. Nunca mientras arrastras algo</small></label>
+              <input id="mischiefCursor" type="checkbox" class="toggle" />
+            </div>
+            <div class="row">
+              <label for="mischiefNotes">Traer notas y memes<small>Ventanitas que puedes mover o cerrar… aunque no le hará gracia</small></label>
+              <input id="mischiefNotes" type="checkbox" class="toggle" />
+            </div>
+            <div class="row">
+              <label for="mischiefAgents">Avisarte de tus agentes<small>Te trae una nota cuando una conversación te necesita, con un botón para ir a ella</small></label>
+              <input id="mischiefAgents" type="checkbox" class="toggle" />
+            </div>
+            <div class="row">
+              <label for="mischiefTracks">Dejar huellas<small>Se borran solas a los pocos segundos</small></label>
+              <input id="mischiefTracks" type="checkbox" class="toggle" />
             </div>
           </fieldset>
         </section>

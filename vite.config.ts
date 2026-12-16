@@ -12,6 +12,7 @@ export default defineConfig({
         main: resolve(import.meta.dirname, "index.html"),
         settings: resolve(import.meta.dirname, "settings.html"),
         dock: resolve(import.meta.dirname, "dock.html"),
+        desk: resolve(import.meta.dirname, "desk.html"),
       },
     },
   },

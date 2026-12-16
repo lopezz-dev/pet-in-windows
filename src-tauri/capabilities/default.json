@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the pet, dock and settings windows",
-  "windows": ["pet", "dock", "settings"],
+  "description": "Permissions for the pet, dock, desk (mischief mode) and settings windows",
+  "windows": ["pet", "dock", "desk", "settings"],
   "permissions": ["core:default"]
 }

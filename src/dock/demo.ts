@@ -54,7 +54,15 @@ export function demoAgents(): Agent[] {
       idleMs: 60_000,
     }),
     mk("demo-gemini", "Traducir la documentación", "docs", "main", "gemini", "idle", "", { idleMs: 2 * 60_000 }),
-    { ...mk("demo-sub", "", "pet-in-windows", "claude/dock-ui", "claude-code", "working", "Grep cursor_position"), kind: "sub", parentId: "demo-pet", agentType: "Explore" },
+    { ...mk("demo-sub", "", "pet-in-windows", "claude/dock-ui", "claude-code", "working", "Grep cursor_position"), kind: "sub", parentId: "demo-pet", agentType: "Explore", description: "Buscar cómo da Tauri el cursor" },
+    { ...mk("demo-sub2", "", "pet-in-windows", "claude/dock-ui", "claude-code", "thinking", ""), kind: "sub", parentId: "demo-pet", agentType: "Plan", description: "Plan del modo travieso" },
+    // Nested sessions (created by "Revisar el diseño del dock" with Mage).
+    mk("demo-kid-ask", "Sonda: colores de la familia", "pet-in-windows", "main", "claude-code", "waiting", "", {
+      parentId: "demo-think",
+      asking: "¿Las hijas heredan el color de su madre o llevan el suyo?",
+      idleMs: 20_000,
+    }),
+    mk("demo-kid-work", "Tests del dock anidado", "pet-in-windows", "main", "claude-code", "working", "Bash npm test", { parentId: "demo-think" }),
   ];
 }
 

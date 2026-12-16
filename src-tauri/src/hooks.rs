@@ -248,6 +248,12 @@ struct Session {
     last_prompt: String,
     last_text: String,
     last_ms: u64,
+    /// The last event that was real work (a prompt, a tool, a request, a
+    /// stop), not housekeeping: the desktop app starts a process (SessionStart)
+    /// for every conversation it reopens, and Claude Code sends `idle_prompt`
+    /// a minute after finishing. Counting those made long-idle conversations
+    /// look fresh, so they stayed on screen with "show all" off.
+    active_ms: u64,
     ended_ms: Option<u64>,
     pending: Option<Request>,
     finished_subs: Vec<String>,
@@ -272,6 +278,9 @@ impl Hub {
             s.source = ev.source;
         }
         s.last_ms = now;
+        if matches!(ev.kind, Kind::Prompt | Kind::ToolStart | Kind::ToolEnd | Kind::Permission | Kind::Attention | Kind::Stop) {
+            s.active_ms = now;
+        }
         if !ev.cwd.is_empty() {
             s.cwd = ev.cwd.clone();
         }
@@ -475,7 +484,7 @@ impl Hub {
                 if let Some(req) = &s.pending {
                     a.state = "attention";
                     a.pending = Some(req.info.clone());
-                } else if s.last_ms + 1000 >= written_ms {
+                } else if s.active_ms > 0 && s.active_ms + 1000 >= written_ms {
                     a.state = s.state;
                     if s.state == "working" && !s.activity.is_empty() {
                         a.activity = s.activity.clone();
@@ -487,7 +496,9 @@ impl Hub {
                 if a.name.is_empty() {
                     a.name = s.title.clone();
                 }
-                a.idle_ms = a.idle_ms.min(now.saturating_sub(s.last_ms));
+                if s.active_ms > 0 {
+                    a.idle_ms = a.idle_ms.min(now.saturating_sub(s.active_ms));
+                }
             }
             if self.is_dismissed(&a, now) {
                 hidden.push(a.id.clone());
@@ -572,10 +583,11 @@ fn hook_agent(id: &str, s: &Session, now: u64) -> Agent {
         name: s.title.clone(),
         status: String::new(),
         entrypoint: String::new(),
-        idle_ms: now.saturating_sub(s.last_ms),
+        idle_ms: now.saturating_sub(if s.active_ms > 0 { s.active_ms } else { s.last_ms }),
         source: if s.source.is_empty() { source_of_entrypoint("") } else { s.source },
         pending: s.pending.as_ref().map(|r| r.info.clone()),
         failure: String::new(),
+        asking: String::new(),
     }
 }
 
@@ -659,6 +671,7 @@ mod tests {
             source: "claude-code",
             pending: None,
             failure: String::new(),
+            asking: String::new(),
         }
     }
 
@@ -861,6 +874,25 @@ mod tests {
         // Five minutes on, the Claude session must show up in the registry or go.
         let out = hub.merge(vec![], now + 5 * 60_000);
         assert_eq!(out.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), vec!["c1"]);
+    }
+
+    #[test]
+    fn reopening_an_old_conversation_does_not_make_it_fresh() {
+        // The desktop app starts a process for every conversation it reopens:
+        // its SessionStart (and a later idle_prompt) are not work. They used to
+        // reset idle_ms to 0, so a 12 h old conversation looked "just finished"
+        // and stayed on screen with "show all" off.
+        let mut hub = Hub::new();
+        let now = 7_000_000_000;
+        let twelve_h = 12 * 3600 * 1000;
+        hub.apply(&ev(json!({"session_id": "old", "hook_event_name": "SessionStart"})), now);
+        hub.apply(&ev(json!({"session_id": "old", "hook_event_name": "Notification", "notification_type": "idle_prompt"})), now);
+        let out = hub.merge(vec![scanned("old", "waiting", twelve_h)], now + 1_000);
+        assert_eq!((out[0].state, out[0].idle_ms), ("waiting", twelve_h));
+        // Real work does count.
+        hub.apply(&ev(json!({"session_id": "old", "hook_event_name": "UserPromptSubmit", "prompt": "sigue"})), now + 2_000);
+        let out = hub.merge(vec![scanned("old", "waiting", twelve_h)], now + 2_000);
+        assert_eq!((out[0].state, out[0].idle_ms), ("thinking", 0));
     }
 
     #[test]

@@ -54,12 +54,14 @@ fn save_settings(app: AppHandle, settings: serde_json::Value) -> Result<(), Stri
 /// Set from the tray ("Mostrar / ocultar"): hides every window `view` shows.
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
-/// `view` decides which windows are on screen: the dock, the pets or both.
+/// `view` decides which windows are on screen: the dock, the pets or both;
+/// `mischief` adds the mischievous pet loose on the whole screen.
 fn apply_view(app: &AppHandle) {
     let settings = load_settings(app.clone());
     let view = settings.get("view").and_then(|v| v.as_str()).unwrap_or("dock");
+    let mischief = settings.get("mischief").and_then(|v| v.as_bool()).unwrap_or(false);
     let hidden = HIDDEN.load(Ordering::Relaxed);
-    for (label, wanted) in [("pet", view != "dock"), ("dock", view != "pets")] {
+    for (label, wanted) in [("pet", view != "dock"), ("dock", view != "pets"), ("desk", mischief)] {
         if let Some(w) = app.get_webview_window(label) {
             let show = wanted && !hidden;
             if w.is_visible().unwrap_or(!show) != show {
@@ -70,7 +72,7 @@ fn apply_view(app: &AppHandle) {
 }
 
 /// Windows that show agents (and get the tray's demo/dismiss events).
-const AGENT_WINDOWS: [&str; 2] = ["pet", "dock"];
+const AGENT_WINDOWS: [&str; 3] = ["pet", "dock", "desk"];
 
 #[tauri::command]
 fn open_settings(app: AppHandle) {
@@ -87,6 +89,58 @@ fn open_settings(app: AppHandle) {
 #[tauri::command]
 fn set_click_through(window: WebviewWindow, ignore: bool) {
     let _ = window.set_ignore_cursor_events(ignore);
+}
+
+/// Mischief mode: the pet grabbed the pointer and drags it. `x`, `y` are
+/// logical pixels relative to the calling window (the full-screen desk).
+#[tauri::command]
+fn desk_cursor(window: WebviewWindow, x: f64, y: f64) -> Result<(), String> {
+    if window.label() != "desk" {
+        return Err("solo la ventana del modo travieso".into());
+    }
+    window.set_cursor_position(tauri::LogicalPosition::new(x, y)).map_err(|e| e.to_string())
+}
+
+/// Turns mischief mode on or off from the tray (saved like any setting).
+fn toggle_mischief(app: &AppHandle) {
+    let mut s = load_settings(app.clone());
+    if !s.is_object() {
+        s = serde_json::json!({});
+    }
+    let on = s.get("mischief").and_then(|v| v.as_bool()).unwrap_or(false);
+    s["mischief"] = (!on).into();
+    if let Err(e) = save_settings(app.clone(), s) {
+        eprintln!("mischief: {e}");
+    }
+}
+
+/// The desk window covers the whole primary monitor (taskbar included: the
+/// pet may walk over it). Re-placed now and then, like the others.
+fn place_desk(win: &WebviewWindow) -> tauri::Result<()> {
+    let Some(monitor) = win.primary_monitor()? else {
+        return Ok(());
+    };
+    let (pos, size) = (*monitor.position(), *monitor.size());
+    if win.outer_size()? != size {
+        win.set_size(size)?;
+    }
+    if win.outer_position()? != pos {
+        win.set_position(pos)?;
+    }
+    win.set_always_on_top(true)?;
+    Ok(())
+}
+
+/// Whether the left mouse button is down right now (anywhere on screen): the
+/// mischievous pet never grabs the pointer from a drag in progress.
+#[cfg(windows)]
+fn mouse_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 }
+}
+#[cfg(not(windows))]
+fn mouse_down() -> bool {
+    false
 }
 
 /// Frontend diagnostics end up in the terminal running the app.
@@ -208,6 +262,7 @@ fn track_cursor(win: WebviewWindow, on_tick: impl Fn(&WebviewWindow, u32) + Send
     thread::spawn(move || {
         let label = win.label().to_string();
         let mut last = (f64::NAN, f64::NAN);
+        let mut last_down = false;
         let mut tick: u32 = 0;
         loop {
             thread::sleep(Duration::from_millis(33));
@@ -218,12 +273,14 @@ fn track_cursor(win: WebviewWindow, on_tick: impl Fn(&WebviewWindow, u32) + Send
             };
             let x = (c.x - pos.x as f64) / scale;
             let y = (c.y - pos.y as f64) / scale;
-            if (x, y) != last {
+            let down = mouse_down();
+            if (x, y, down) != (last.0, last.1, last_down) {
                 last = (x, y);
+                last_down = down;
                 if std::env::var("PET_DEBUG").is_ok() {
                     eprintln!("[{label}] cursor raw=({:.0},{:.0}) win=({},{}) rel=({x:.0},{y:.0})", c.x, c.y, pos.x, pos.y);
                 }
-                let _ = win.emit_to(label.as_str(), "cursor", serde_json::json!({ "x": x, "y": y }));
+                let _ = win.emit_to(label.as_str(), "cursor", serde_json::json!({ "x": x, "y": y, "down": down }));
             }
         }
     });
@@ -262,7 +319,8 @@ fn main() {
             updates::check_update,
             updates::install_update,
             dock::dock_resize,
-            dock::dock_drag
+            dock::dock_drag,
+            desk_cursor
         ])
         .manage(dock::Dock::default())
         .on_window_event(|w, e| {
@@ -285,16 +343,23 @@ fn main() {
                 .expect("window 'dock' is defined in tauri.conf.json");
             dock_win.set_ignore_cursor_events(true)?;
             dock::place(app.handle());
+            let desk_win = app
+                .get_webview_window("desk")
+                .expect("window 'desk' is defined in tauri.conf.json");
+            place_desk(&desk_win)?;
+            desk_win.set_ignore_cursor_events(true)?;
             apply_view(app.handle());
 
             // --- Tray icon -------------------------------------------------
             let settings = MenuItem::with_id(app, "settings", "Ajustes…", true, None::<&str>)?;
             let toggle = MenuItem::with_id(app, "toggle", "Mostrar / ocultar", true, None::<&str>)?;
             let dismiss = MenuItem::with_id(app, "dismiss", "Despedir a las dormidas", true, None::<&str>)?;
+            let mischief = MenuItem::with_id(app, "mischief", "Modo travieso: activar / desactivar", true, None::<&str>)?;
+            let calm = MenuItem::with_id(app, "calm", "¡Quieta! (siesta de 10 min)", true, None::<&str>)?;
             let update = MenuItem::with_id(app, "update", "Buscar actualizaciones", true, None::<&str>)?;
             let demo = MenuItem::with_id(app, "demo", "Modo demo", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&settings, &toggle, &dismiss, &update, &demo, &quit])?;
+            let menu = Menu::with_items(app, &[&settings, &toggle, &dismiss, &mischief, &calm, &update, &demo, &quit])?;
             TrayIconBuilder::new()
                 .icon(app.default_window_icon().cloned().expect("bundle icon"))
                 .tooltip("Pet in Windows")
@@ -323,6 +388,10 @@ fn main() {
                         for label in AGENT_WINDOWS {
                             let _ = app.emit_to(label, "dismiss-resting", ());
                         }
+                    }
+                    "mischief" => toggle_mischief(app),
+                    "calm" => {
+                        let _ = app.emit_to("desk", "desk-calm", ());
                     }
                     "toggle" => {
                         HIDDEN.fetch_xor(true, Ordering::Relaxed);
@@ -355,7 +424,11 @@ fn main() {
             };
             // Keep our entries in ~/.claude/settings.json pointing at this exe
             // (its path changes when the app is reinstalled elsewhere).
-            if load_settings(app.handle().clone()).get("hooksEnabled").and_then(|v| v.as_bool()) == Some(true) {
+            // Not from a debug build (unless PET_DEV_HOOKS is set): it shares the
+            // settings of the installed app and would point every hook at
+            // target\debug, which then can't be rebuilt while a hook waits.
+            let dev_build_keeps_hooks = cfg!(debug_assertions) && std::env::var_os("PET_DEV_HOOKS").is_none();
+            if !dev_build_keeps_hooks && load_settings(app.handle().clone()).get("hooksEnabled").and_then(|v| v.as_bool()) == Some(true) {
                 if let Ok(exe) = exe_path() {
                     if let Err(e) = claude_settings::install(&claude_settings::settings_path(), &exe) {
                         eprintln!("hooks: {e}");
@@ -393,6 +466,11 @@ fn main() {
             });
             let handle = app.handle().clone();
             track_cursor(dock_win, move |w, tick| dock::tick(&handle, w, tick));
+            track_cursor(desk_win, |w, tick| {
+                if tick % 90 == 0 {
+                    let _ = place_desk(w);
+                }
+            });
 
             Ok(())
         })

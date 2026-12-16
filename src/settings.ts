@@ -8,6 +8,7 @@ export type Zone = "all" | "left" | "center" | "right";
 export type View = "dock" | "pets" | "both";
 export type DockPosition = "bottom-right" | "bottom-left" | "top-center" | "left" | "right" | "custom";
 export type Appearance = "system" | "light" | "dark";
+export type MischiefLevel = "calm" | "normal" | "chaos";
 
 export interface Settings {
   // View: the dock, the classic pets walking on the taskbar, or both
@@ -37,6 +38,16 @@ export interface Settings {
   maxPets: number;
   showSubagents: boolean;
   celebrate: boolean; // "¡Listo!" + confetti when an agent finishes
+  // Mischief mode: one pet loose on the whole screen
+  mischief: boolean;
+  /** Which character runs loose ("auto" = the pets' theme). */
+  mischiefTheme: string;
+  /** How often it gets up to something. */
+  mischiefLevel: MischiefLevel;
+  mischiefCursor: boolean; // may grab and drag the mouse pointer
+  mischiefNotes: boolean; // drags in notes and memes
+  mischiefTracks: boolean; // leaves footprints
+  mischiefAgents: boolean; // brings a note when an agent needs you or finishes
   // Updates
   autoUpdate: boolean; // check GitHub Releases every few hours
   // Integration
@@ -76,6 +87,13 @@ export const DEFAULTS: Settings = {
   maxPets: 6,
   showSubagents: true,
   celebrate: true,
+  mischief: false,
+  mischiefTheme: "auto",
+  mischiefLevel: "normal",
+  mischiefCursor: true,
+  mischiefNotes: true,
+  mischiefTracks: true,
+  mischiefAgents: true,
   autoUpdate: true,
   hooksEnabled: false,
 };

@@ -41,6 +41,21 @@
         "visible": false
       },
       {
+        "label": "desk",
+        "title": "Pet in Windows · Modo travieso",
+        "url": "desk.html",
+        "width": 800,
+        "height": 600,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "focus": false,
+        "visible": false
+      },
+      {
         "label": "settings",
         "title": "Pet in Windows · Ajustes",
         "url": "settings.html",

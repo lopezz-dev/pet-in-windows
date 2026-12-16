@@ -1,6 +1,7 @@
 import "@fontsource/silkscreen/latin-400.css";
 import "./bubbles.css";
 import "./settings.css";
+import { SPLASH_H, SPLASH_W, drawSplash } from "./splash";
 import { GLYPH_Z, THEMES, drawAlert, drawGlyph, drawPet, drawTarget, drawThought, themeOf, themePalette, type Pose, type ThemeDef } from "./art";
 import { HEAD_H, HEAD_W, drawHead, type HeadState } from "./heads";
 import { icon, type IconName } from "./icons";
@@ -17,7 +18,7 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 // ---------------------------------------------------------------------------
 // Sections (sidebar). The dock comes first; with "Solo mascotas" we open there.
 // ---------------------------------------------------------------------------
-type Page = "dock" | "characters" | "pets" | "general";
+type Page = "dock" | "characters" | "pets" | "mischief" | "general";
 let page: Page = S.view === "pets" ? "pets" : "dock";
 function showPage(p: Page) {
   page = p;
@@ -46,12 +47,21 @@ function renderPetsOff() {
 // Saving (debounced) + "Guardado" flash
 // ---------------------------------------------------------------------------
 let saveTimer = 0;
+/** Keys changed here and not saved yet. Every save comes back as a "settings"
+ *  event; an echo of an older save landing while a newer change waited for
+ *  its own save used to overwrite it (switching "show all" off didn't stick). */
+const dirty = new Map<keyof Settings, number>();
+let editSeq = 0;
 function update(patch: Partial<Settings>) {
   S = { ...S, ...patch };
+  const seq = ++editSeq;
+  for (const k of Object.keys(patch) as (keyof Settings)[]) dirty.set(k, seq);
   render();
   clearTimeout(saveTimer);
   saveTimer = window.setTimeout(async () => {
+    const saving = editSeq;
     await saveSettings(S);
+    for (const [k, v] of dirty) if (v <= saving) dirty.delete(k);
     const el = $("saved");
     el.classList.add("on");
     setTimeout(() => el.classList.remove("on"), 1200);
@@ -145,13 +155,16 @@ const themeCards: { def: ThemeDef | null; canvas: HTMLCanvasElement; button: HTM
     button.dataset.v = def?.id ?? "mix";
     button.setAttribute("role", "radio");
     const canvas = document.createElement("canvas");
-    canvas.width = 96;
-    canvas.height = 72;
+    canvas.width = SPLASH_W;
+    canvas.height = SPLASH_H;
     const name = document.createElement("strong");
     name.textContent = def?.name ?? "Mezcla";
     const desc = document.createElement("span");
     desc.textContent = def?.desc ?? "Un tema distinto por conversación";
-    button.append(canvas, name, desc);
+    const text = document.createElement("div");
+    text.className = "theme-text";
+    text.append(name, desc);
+    button.append(canvas, text);
     button.addEventListener("click", () => update({ theme: button.dataset.v! }));
     root.append(button);
     themeCards.push({ def, canvas, button });
@@ -164,30 +177,17 @@ const renderThemes = () =>
     button.setAttribute("aria-checked", String(on));
   });
 
+const stillMotion = matchMedia("(prefers-reduced-motion: reduce)");
 function drawThemeCards() {
+  // Only while the Personajes page is on screen; frozen on a good frame if
+  // the system asks for less motion.
+  if (!document.getElementById("themes")?.offsetParent) return;
+  const at = stillMotion.matches ? 1.4 : t;
   for (const [i, { def, canvas }] of themeCards.entries()) {
     const c = canvas.getContext("2d")!;
-    c.imageSmoothingEnabled = false;
-    c.clearRect(0, 0, canvas.width, canvas.height);
-    const th = def ?? THEMES[Math.floor(t / 1.5) % THEMES.length];
-    const color = S.colorMode === "fixed" ? S.color : S.autoColors[i % S.autoColors.length] ?? S.color;
-    drawPet(c, 48, 66, {
-      theme: th,
-      palette: themePalette(th, color),
-      scale: 2,
-      dir: 1,
-      pose: "stand",
-      eyes: Math.sin(t * 1.3 + i) > 0.97 ? "blink" : "open",
-      mouth: "smile",
-      walkPhase: 0,
-      breathe: Math.sin(t * 2.2 + i) > 0.6,
-      bulb: "#7be0a4",
-      bulbOn: true,
-      hat: false,
-      swing: 0,
-      lift: 0,
-      frame: Math.floor(t * 60),
-    });
+    // Mix gets the whole rotation; a theme, the colour it would wear.
+    const colors = S.colorMode === "fixed" ? [S.color] : def ? [S.autoColors[i % S.autoColors.length] ?? S.color] : S.autoColors.length ? S.autoColors : [S.color];
+    drawSplash(c, def?.id ?? "mix", at + i * 0.37, colors);
   }
 }
 
@@ -239,6 +239,14 @@ const renderers = [
   segmented("bubbleStyle", "bubbleStyle"),
   segmented("bubbleSize", "bubbleSize"),
   segmented("zone", "zone"),
+  segmented("mischiefTheme", "mischiefTheme"),
+  segmented("mischiefLevel", "mischiefLevel"),
+  toggle("mischief", "mischief"),
+  toggle("mischiefCursor", "mischiefCursor"),
+  toggle("mischiefNotes", "mischiefNotes"),
+  toggle("mischiefAgents", "mischiefAgents"),
+  toggle("mischiefTracks", "mischiefTracks"),
+  () => ($("mischief-badge").hidden = !S.mischief),
   range("scale", "scale", (v) => `x${v}`),
   range("speed", "speed", (v) => `${v}×`),
   range("idleMinutes", "idleMinutes", (v) => (v === 0 ? "Al momento" : `${v} min`)),
@@ -267,7 +275,10 @@ $("preview-states").addEventListener("click", (e) => {
   renderBubble();
 });
 onSettings((s) => {
-  S = s;
+  // Other windows change settings too (the dock's position and theme): take
+  // theirs, but keep what was just changed here and is still on its way.
+  const mine = Object.fromEntries([...dirty.keys()].map((k) => [k, S[k]]));
+  S = { ...s, ...mine };
   render();
 });
 
@@ -506,6 +517,7 @@ function drawHeadsPreview(theme: ThemeDef, color: string) {
       x: cw * i + (cw - HEAD_W * sc) / 2,
       y: (headsCanvas.clientHeight - HEAD_H * sc) / 2,
       t: t + i * 0.9,
+      rim: document.documentElement.dataset.theme === "dark" ? "#3b3b47" : undefined,
     });
   }
 }

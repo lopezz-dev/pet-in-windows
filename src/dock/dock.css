@@ -11,6 +11,8 @@
   --raised: #1d1d23;
   --raised-hover: #26262e;
   --raised-border: #2c2c34;
+  /* Sticker rim around the pixel heads, so their dark outline reads on dark. */
+  --head-rim: #3b3b47;
   --chip: #1a1a1f;
   --chip-text: #b9b9c2;
   --code: #17171c;
@@ -38,6 +40,7 @@
   --raised: #f0efeb;
   --raised-hover: #e6e4de;
   --raised-border: #dcdad3;
+  --head-rim: transparent;
   --chip: #eeede9;
   --chip-text: #4b4855;
   --code: #f3f2ee;
@@ -707,4 +710,68 @@ body.browser #win {
 }
 body.browser #win[data-click-through="false"] {
   outline-color: rgba(74, 222, 128, 0.6);
+}
+
+/* --- Families: nested sessions under their creator, subagents as heads ---- */
+.kids {
+  list-style: none;
+  margin: -4px 0 0 20px;
+  padding: 0 0 0 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-left: 1px dashed var(--row-border);
+  position: relative;
+}
+.row.kid {
+  padding: 8px 10px;
+  gap: 10px;
+}
+.row.kid::before {
+  /* the branch from the family line to the child */
+  content: "";
+  position: absolute;
+  left: -15px;
+  top: 26px;
+  width: 14px;
+  border-top: 1px dashed var(--row-border);
+}
+.avatar.small {
+  width: 36px;
+  height: 34px;
+  border-radius: 10px;
+}
+.kin {
+  color: var(--text);
+  opacity: 0.8;
+}
+.row.asks {
+  border-color: color-mix(in srgb, #a78bfa 45%, var(--row-border));
+}
+.subs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  min-height: 18px;
+}
+.sub-item {
+  position: relative;
+  display: inline-flex;
+  padding: 1px;
+  border-radius: 6px;
+  background: var(--raised);
+}
+.sub-item .pdot {
+  left: auto;
+  margin-left: 0;
+  right: -2px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+}
+.subs-label {
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--muted);
 }
