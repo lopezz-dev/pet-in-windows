@@ -12,7 +12,7 @@
     "set-version": "node scripts/set-version.mjs"
   },
   "dependencies": {
-    "@fontsource/silkscreen": "^5.3.1",
+    "@fontsource/silkscreen": "^6.0.0",
     "@tauri-apps/api": "^2.13.0",
     "lucide": "^1.88.0"
   },
